@@ -10,10 +10,10 @@ const SOURCE = readFileSync(
   new URL("../../apps/sdk-kotlin-mp/openfeature/integration/check-apple.sh", import.meta.url),
   "utf8",
 );
-const XCODE = "Xcode 26.2";
+const XCODE = "Xcode 27.2";
 const DEVICE = "54ADC2F6-A37C-48EA-B4C0-A0CFA960990E";
 const REPLACEMENT = "F67E1E2B-5B8F-4B6C-82E8-E81248E35749";
-const RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-2";
+const RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
 const createAndBoot = (device) => ["create", `bootstatus ${device}`, `spawn ${device}`];
 const retire = (device) => [`shutdown ${device}`, `delete ${device}`];
 const STARTUP = ["list", ...createAndBoot(DEVICE)];
@@ -34,6 +34,10 @@ const TOOLS = {
   // Only the deadlines of the deliberately hung commands are shortened.
   node: `if [ "$1" = "--input-type=module" ]; then
     case "$SIM_MODE:$5" in
+      slow-profile-scan:spawn)
+        # Keep the old deadline below the simulated profile load and the new one above it.
+        if [ "$4" = 180 ]; then deadline=3; else deadline=0.3; fi
+        exec "$REAL_NODE" "$1" "$2" "$3" "$deadline" "\${@:5}" ;;
       slow-boot:bootstatus|slow-list:list|stalled-list:list|stalled-create:create|slow-readiness:spawn|stalled-readiness:spawn|failed-retirement:spawn|interrupted-retirement:spawn)
         exec "$REAL_NODE" "$1" "$2" "$3" 0.15 "\${@:5}" ;;
       timed-out-retirement:spawn|timed-out-retirement:shutdown|timed-out-retirement:delete)
@@ -67,6 +71,7 @@ const TOOLS = {
         exec /bin/sleep 5
       fi ;;
     stalled-list:list|stalled-readiness:spawn) exec /bin/sleep 5 ;;
+    slow-profile-scan:spawn) /bin/sleep 0.7 ;;
     slow-boot:bootstatus)
       if [ "$3" = "$FAKE_DEVICE" ]; then exec /bin/sleep 5; fi ;;
     slow-readiness:spawn|failed-retirement:spawn|interrupted-retirement:spawn|timed-out-retirement:spawn)
@@ -194,8 +199,14 @@ describe("Kotlin OpenFeature Apple simulator startup", () => {
     expect(result.status).toBe(0);
     expect(result.calls).toEqual([...STARTUP, `fixture ${DEVICE}`, ...CLEANUP]);
     expect(result.githubEnv).toBe(
-      "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer\n",
+      "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer\n",
     );
+  });
+
+  it("keeps the booted device while simctl initializes slowly", () => {
+    const result = run("slow-profile-scan");
+    expect(result.status).toBe(0);
+    expect(result.calls).toEqual([...STARTUP, `fixture ${DEVICE}`, ...CLEANUP]);
   });
 
   it("retries simulator discovery exactly once when the first call times out", () => {

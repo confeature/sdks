@@ -3457,7 +3457,7 @@ const KOTLIN_APPLE_LINK =
 
 function kotlinAppleLegProblems(job) {
   const out = [];
-  if (job["runs-on"] !== "macos-26") out.push("must run on the arm64 macos-26 runner");
+  if (job["runs-on"] !== "xcode-27") out.push("must run on the arm64 xcode-27 runner");
   const steps = stepsOf(job);
   const matches = steps.filter((step) => String(step?.run ?? "").trim() === KOTLIN_APPLE_RUN);
   if (matches.length !== 1 || matches[0].if !== undefined) {
