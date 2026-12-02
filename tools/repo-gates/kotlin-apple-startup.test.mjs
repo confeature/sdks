@@ -10,18 +10,18 @@ const SOURCE = readFileSync(
   new URL("../../apps/sdk-kotlin-mp/openfeature/integration/check-apple.sh", import.meta.url),
   "utf8",
 );
-const XCODE = "Xcode 26.2";
+const XCODE = "Xcode 27.2";
 const DEVICE = "54ADC2F6-A37C-48EA-B4C0-A0CFA960990E";
 const REPLACEMENT = "F67E1E2B-5B8F-4B6C-82E8-E81248E35749";
-const RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-2";
-const createAndBoot = (device) => ["create", `boot ${device}`, `spawn ${device}`];
+const RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
+const createAndBoot = (device) => ["create", `bootstatus ${device}`, `spawn ${device}`];
 const retire = (device) => [`shutdown ${device}`, `delete ${device}`];
 const STARTUP = ["list", ...createAndBoot(DEVICE)];
 const CLEANUP = retire(DEVICE);
 const RECOVERY = [...STARTUP, ...CLEANUP, ...createAndBoot(REPLACEMENT)];
 const FIXTURE = `import { appendFileSync } from "node:fs";
 const { CONFEATURE_KOTLIN_SIMULATOR: device, SIM_MODE, CALL_LOG } = process.env;
-const expected = ["slow-readiness", "timed-out-retirement"].includes(SIM_MODE)
+const expected = ["slow-boot", "slow-readiness", "timed-out-retirement"].includes(SIM_MODE)
   ? "${REPLACEMENT}"
   : "${DEVICE}";
 if (process.argv[2] !== "apple" || device !== expected) process.exit(64);
@@ -33,9 +33,12 @@ const TOOLS = {
   xcodebuild: '[ "$1" = -version ] || exit 64\nprintf "%s\\n" "$FAKE_XCODE"',
   // Only the deadlines of the deliberately hung commands are shortened.
   node: `if [ "$1" = "--input-type=module" ]; then
-    if [ "$5" = "spawn" ]; then printf "%s\\n" "$4" >> "$CALL_LOG.boot"; fi
     case "$SIM_MODE:$5" in
-      slow-list:list|stalled-list:list|stalled-create:create|slow-readiness:spawn|stalled-readiness:spawn|failed-retirement:spawn|interrupted-retirement:spawn)
+      slow-profile-scan:spawn)
+        # Keep the old deadline below the simulated profile load and the new one above it.
+        if [ "$4" = 180 ]; then deadline=3; else deadline=0.3; fi
+        exec "$REAL_NODE" "$1" "$2" "$3" "$deadline" "\${@:5}" ;;
+      slow-boot:bootstatus|slow-list:list|stalled-list:list|stalled-create:create|slow-readiness:spawn|stalled-readiness:spawn|failed-retirement:spawn|interrupted-retirement:spawn)
         exec "$REAL_NODE" "$1" "$2" "$3" 0.15 "\${@:5}" ;;
       timed-out-retirement:spawn|timed-out-retirement:shutdown|timed-out-retirement:delete)
         if [ "$6" = "$FAKE_DEVICE" ] && [ ! -e "$SIM_TEST_DIR/first-$5" ]; then
@@ -46,7 +49,7 @@ const TOOLS = {
   exec "$REAL_NODE" "$@"`,
   xcrun: `[ "$1" = simctl ] || exit 64
   case "$2" in
-    boot|spawn|shutdown|delete) printf "%s %s\\n" "$2" "$3" ;;
+    bootstatus|spawn|shutdown|delete) printf "%s %s\\n" "$2" "$3" ;;
     list) if [ "$3" = devices ]; then printf "list devices %s\\n" "$4"; else printf "list\\n"; fi ;;
     *) printf "%s\\n" "$2" ;;
   esac >> "$CALL_LOG"
@@ -68,6 +71,9 @@ const TOOLS = {
         exec /bin/sleep 5
       fi ;;
     stalled-list:list|stalled-readiness:spawn) exec /bin/sleep 5 ;;
+    slow-profile-scan:spawn) /bin/sleep 0.7 ;;
+    slow-boot:bootstatus)
+      if [ "$3" = "$FAKE_DEVICE" ]; then exec /bin/sleep 5; fi ;;
     slow-readiness:spawn|failed-retirement:spawn|interrupted-retirement:spawn|timed-out-retirement:spawn)
       if [ "$3" = "$FAKE_DEVICE" ]; then exec /bin/sleep 5; fi ;;
     slow-list:list)
@@ -105,16 +111,15 @@ const TOOLS = {
     spawn)
       [ "$#" = 5 ] && [ "$4" = launchctl ] && [ "$5" = managerpid ] || exit 64
       [ "$3" = "$FAKE_DEVICE" ] || [ "$3" = "$FAKE_REPLACEMENT" ] || exit 64
-      if [ "$SIM_MODE" = booting ] && [ ! -e "$SIM_TEST_DIR/probed" ]; then
-        : > "$SIM_TEST_DIR/probed"
-        exit 149
-      fi
       case "$SIM_MODE" in
         invalid-pid) printf 'not a pid\\n' ;;
         zero-pid) printf '0\\n' ;;
         *) printf '1234\\n' ;;
       esac ;;
-    boot|shutdown|delete) [ "$3" = "$FAKE_DEVICE" ] || [ "$3" = "$FAKE_REPLACEMENT" ] ;;
+    bootstatus)
+      [ "$#" = 5 ] && [ "$4" = -b ] && [ "$5" = -d ] || exit 64
+      [ "$3" = "$FAKE_DEVICE" ] || [ "$3" = "$FAKE_REPLACEMENT" ] ;;
+    shutdown|delete) [ "$3" = "$FAKE_DEVICE" ] || [ "$3" = "$FAKE_REPLACEMENT" ] ;;
   esac`,
 };
 
@@ -122,24 +127,10 @@ function run(mode, args = []) {
   const dir = mkdtempSync(join(tmpdir(), "kotlin-simctl-"));
   try {
     const log = join(dir, "calls");
-    const bootLog = `${log}.boot`;
     const githubEnv = join(dir, "github-env");
     writeFileSync(log, "");
     writeFileSync(githubEnv, "");
-    const shortened = [
-      "slow-readiness",
-      "stalled-readiness",
-      "failed-retirement",
-      "interrupted-retirement",
-      "timed-out-retirement",
-    ].includes(mode);
-    const script = shortened
-      ? SOURCE.replace(
-          /^readonly readiness_deadline_seconds=\d+$/m,
-          "readonly readiness_deadline_seconds=1",
-        )
-      : SOURCE;
-    writeFileSync(join(dir, "check-apple.sh"), script);
+    writeFileSync(join(dir, "check-apple.sh"), SOURCE);
     writeFileSync(join(dir, "run-fixture.mjs"), FIXTURE);
 
     for (const [tool, body] of Object.entries(TOOLS)) {
@@ -176,7 +167,6 @@ function run(mode, args = []) {
       elapsed: performance.now() - started,
       status: result.status,
       calls: readFileSync(log, "utf8").trim().split("\n").filter(Boolean),
-      bootDeadlines: existsSync(bootLog) ? readFileSync(bootLog, "utf8").trim().split("\n") : [],
       stderr: result.stderr,
       githubEnv: readFileSync(githubEnv, "utf8"),
     };
@@ -209,8 +199,14 @@ describe("Kotlin OpenFeature Apple simulator startup", () => {
     expect(result.status).toBe(0);
     expect(result.calls).toEqual([...STARTUP, `fixture ${DEVICE}`, ...CLEANUP]);
     expect(result.githubEnv).toBe(
-      "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer\n",
+      "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer\n",
     );
+  });
+
+  it("keeps the booted device while simctl initializes slowly", () => {
+    const result = run("slow-profile-scan");
+    expect(result.status).toBe(0);
+    expect(result.calls).toEqual([...STARTUP, `fixture ${DEVICE}`, ...CLEANUP]);
   });
 
   it("retries simulator discovery exactly once when the first call times out", () => {
@@ -220,16 +216,22 @@ describe("Kotlin OpenFeature Apple simulator startup", () => {
     expect(result.stderr).toContain("Retrying simulator discovery after a timeout");
   });
 
-  it("waits on the same device when launchd is still starting", () => {
-    const result = run("booting");
+  it("replaces a stalled boot without probing spawn on the unready device", () => {
+    const result = run("slow-boot");
     expect(result.status).toBe(0);
-    expect(result.calls).toEqual([...STARTUP, `spawn ${DEVICE}`, `fixture ${DEVICE}`, ...CLEANUP]);
+    expect(result.calls).toEqual([
+      ...STARTUP.slice(0, -1),
+      ...CLEANUP,
+      ...createAndBoot(REPLACEMENT),
+      `fixture ${REPLACEMENT}`,
+      ...retire(REPLACEMENT),
+    ]);
+    expect(result.stderr).toContain("simctl bootstatus did not finish");
   });
 
   it("replaces an unready simulator once and runs the fixture on the ready replacement", () => {
     const result = run("slow-readiness");
     expect(result.status).toBe(0);
-    expect(result.bootDeadlines).toEqual(["1", "1"]);
     expect(result.calls).toEqual([...RECOVERY, `fixture ${REPLACEMENT}`, ...retire(REPLACEMENT)]);
     expect(result.stderr).toContain(
       "Retrying simulator readiness with a fresh device after a timeout",

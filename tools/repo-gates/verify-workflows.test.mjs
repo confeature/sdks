@@ -2096,12 +2096,12 @@ describe("19 the SDK gates' own shape (#793)", () => {
     [
       "the Kotlin Apple check on Ubuntu",
       ({ jobs }) => void (jobs["kotlin-apple"]["runs-on"] = "ubuntu-24.04"),
-      /kotlin-apple: must run on the arm64 macos-26 runner/,
+      /kotlin-apple: must run on the arm64 xcode-27 runner/,
     ],
     [
       "the Kotlin Apple check on the previous macOS image",
-      ({ jobs }) => void (jobs["kotlin-apple"]["runs-on"] = "macos-15"),
-      /kotlin-apple: must run on the arm64 macos-26 runner/,
+      ({ jobs }) => void (jobs["kotlin-apple"]["runs-on"] = "macos-26"),
+      /kotlin-apple: must run on the arm64 xcode-27 runner/,
     ],
     [
       "an environment",
