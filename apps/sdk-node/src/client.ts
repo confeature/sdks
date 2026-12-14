@@ -400,57 +400,12 @@ export class ConfigCatClient implements IConfigCatClient {
   // ---- Snapshot -------------------------------------------------------
 
   snapshot(): IConfigCatClientSnapshot {
-    const cfg = this.service.getCurrent();
-    // Spec 076 / #271 D2: mirror `configcat-common`'s Snapshot.cacheState
-    // logic — a `LocalOnly` flag-overrides client surfaces
-    // `HasLocalOverrideFlagDataOnly`; otherwise the cache state reflects
-    // whether a remote payload has been fetched.
-    const isLocalOnly = this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly;
-    const cacheState: ClientCacheState = isLocalOnly
-      ? ClientCacheState.HasLocalOverrideFlagDataOnly
-      : cfg.configJson === null
-        ? ClientCacheState.NoFlagData
-        : ClientCacheState.HasUpToDateFlagData;
-    const evaluator = this.evaluator;
-    const defaultUser = this.defaultUser;
-    const flagOverrides = this.resolved.flagOverrides;
-    return {
-      cacheState,
-      fetchedConfig: cfg,
-      getAllKeys: () => Object.keys(cfg.settings),
-      getValue<T>(key: string, defaultValue: T, user?: User): SettingTypeOf<T> {
-        // Spec 135: full-config override sources resolve through the engine
-        // (rules); map sources keep value-only resolution. Both honour
-        // LocalOnly; `undefined` means no override applies.
-        const override = evaluateOverride(
-          flagOverrides,
-          key,
-          defaultValue,
-          user ?? defaultUser,
-          evaluator,
-        );
-        if (override !== undefined) return override;
-        return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser).value;
-      },
-      getValueDetails<T>(
-        key: string,
-        defaultValue: T,
-        user?: User,
-      ): IEvaluationDetails<SettingTypeOf<T>> {
-        // Spec 135 / #395: full-config override sources resolve through the
-        // engine so the details carry variationId; map sources wrap the
-        // value-only override. `undefined` means no override applies.
-        const overrideDetails = evaluateOverrideDetails(
-          flagOverrides,
-          key,
-          defaultValue,
-          user ?? defaultUser,
-          evaluator,
-        );
-        if (overrideDetails !== undefined) return overrideDetails;
-        return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser);
-      },
-    };
+    return createSnapshot(
+      this.service.getCurrent(),
+      this.evaluator,
+      this.defaultUser,
+      this.resolved.flagOverrides,
+    );
   }
 
   // ---- Default user ---------------------------------------------------
@@ -491,4 +446,55 @@ export class ConfigCatClient implements IConfigCatClient {
     const ref = instances.get(this.sdkKey);
     if (ref?.deref() === this) instances.delete(this.sdkKey);
   }
+}
+
+function createSnapshot(
+  cfg: ProjectConfig,
+  evaluator: RolloutEvaluator,
+  defaultUser: User | undefined,
+  flagOverrides: ResolvedOptions["flagOverrides"],
+): IConfigCatClientSnapshot {
+  const cacheState =
+    flagOverrides?.behaviour === OverrideBehaviour.LocalOnly
+      ? ClientCacheState.HasLocalOverrideFlagDataOnly
+      : cfg.configJson === null
+        ? ClientCacheState.NoFlagData
+        : ClientCacheState.HasUpToDateFlagData;
+  return {
+    cacheState,
+    fetchedConfig: cfg,
+    getAllKeys: () => Object.keys(cfg.settings),
+    getValue<T>(key: string, defaultValue: T, user?: User): SettingTypeOf<T> {
+      // Spec 135: full-config override sources resolve through the engine
+      // (rules); map sources keep value-only resolution. Both honour
+      // LocalOnly; `undefined` means no override applies.
+      const override = evaluateOverride(
+        flagOverrides,
+        key,
+        defaultValue,
+        user ?? defaultUser,
+        evaluator,
+      );
+      if (override !== undefined) return override;
+      return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser).value;
+    },
+    getValueDetails<T>(
+      key: string,
+      defaultValue: T,
+      user?: User,
+    ): IEvaluationDetails<SettingTypeOf<T>> {
+      // Spec 135 / #395: full-config override sources resolve through the
+      // engine so the details carry variationId; map sources wrap the
+      // value-only override. `undefined` means no override applies.
+      const overrideDetails = evaluateOverrideDetails(
+        flagOverrides,
+        key,
+        defaultValue,
+        user ?? defaultUser,
+        evaluator,
+      );
+      if (overrideDetails !== undefined) return overrideDetails;
+      return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser);
+    },
+  };
 }
