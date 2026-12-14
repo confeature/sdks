@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.15.0
+  version: 0.16.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -22,6 +22,12 @@ info:
       2. An explicit POST /v1/configs/{configId}/publish endpoint exists
          until value writes auto-materialise to KV. Setting-value writes do
          NOT auto-publish in this version.
+
+    Confeature retains audit entries for 35 rolling days. This uniform window
+    and a 64 MiB logical audit quota per organization are Confeature-specific.
+    A write that would exceed the quota fails with 400 audit_quota_exceeded.
+    No history is evicted to admit a write. Expired entries stop appearing
+    immediately and release their charge when scheduled cleanup removes them.
 
     An account whose email address is not verified (#1169) is refused every
     operation with 403 `email_unverified` (schema `EmailUnverified`), whatever
@@ -2051,6 +2057,7 @@ paths:
             `bad_request`: the change note (reason) is over 1000 characters, or
             the request carries a Confeature cookie and its body is not JSON.
             Nothing is deleted.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -2113,6 +2120,7 @@ paths:
         "400":
           description: >
             Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -2265,6 +2273,7 @@ paths:
         "400":
           description: >
             Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -2327,6 +2336,7 @@ paths:
           description: >
             A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
             Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -2496,6 +2506,7 @@ paths:
             the v2 value route
             (`/v2/environments/{environmentId}/settings/{settingId}/value`).
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -2928,6 +2939,7 @@ paths:
         "400":
           description: >
             A field outside ConfigCat's bounds, a list longer than maxComparisonValueListLength or with an item longer than maxComparisonValueListItemLength, or a comparison value its comparator cannot read (a number or a semantic version). The message names the field, never the value. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3046,6 +3058,7 @@ paths:
         "400":
           description: >
             A field outside ConfigCat's bounds, a comparison value its comparator cannot read (the message names the field, never the value), or a segment used in more than 500 (config, environment) pairs. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3098,6 +3111,7 @@ paths:
         "400":
           description: >
             Targeting rules still reference the segment (the message names its usage). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3213,6 +3227,7 @@ paths:
         "400":
           description: >
             A field outside ConfigCat's bounds (the message names the field). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3327,6 +3342,7 @@ paths:
         "400":
           description: >
             A field outside ConfigCat's bounds, or an empty name (the message names the field). Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3370,6 +3386,7 @@ paths:
         "400":
           description: >
             The tag id is not a positive integer. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3495,6 +3512,7 @@ paths:
         "400":
           description: >
             Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3647,6 +3665,7 @@ paths:
         "400":
           description: >
             Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3706,6 +3725,7 @@ paths:
           description: >
             A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
             Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3791,6 +3811,7 @@ paths:
             `CreateSettingRequest.tags`), a field Confeature does not support
             yet is not empty, or a change note is required.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -3992,6 +4013,7 @@ paths:
             Invalid config ID or request body, duplicate settings, unequal
             ID sets, or a required change note is missing. Also bad_request
             when a cookie request body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -4156,6 +4178,7 @@ paths:
             Invalid request body, or a tag cannot be assigned (one fixed
             body, see `UpdateSettingRequest.tags`).
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -4228,6 +4251,7 @@ paths:
             Nothing is deleted.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
             Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -4401,6 +4425,7 @@ paths:
             of the ones ConfigCat documents for this operation that fits.
             Nothing is written in either case, not even the prune.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -4477,6 +4502,7 @@ paths:
             `bad_request`: the body is not JSON, misses a required field, or
             breaks a length of `DeleteRepositoryReportsRequest`.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -4721,6 +4747,7 @@ paths:
             `predefinedVariationId` is not a variation of this setting; or a
             variation in use would be deleted or have its value changed.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -4977,7 +5004,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/SdkKeysModel"
         "400":
-          $ref: "#/components/responses/NotJsonWrite"
+          description: >
+            `bad_request`: the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           headers:
             WWW-Authenticate:
@@ -5064,6 +5097,7 @@ paths:
         "400":
           description: >
             Invalid path parameter (a non-UUID id, or a slot other than `primary` / `secondary`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -5148,6 +5182,7 @@ paths:
           description: >
             A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
             Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -5176,6 +5211,22 @@ paths:
                 $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "500":
+          description: >
+            For publication_outcome_unknown the snapshot committed but its
+            projection could not be confirmed. Keep the operation reference.
+            Do not automatically republish, as the drafts may have changed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/PublicationOutcomeUnknown"
+                  - $ref: "#/components/schemas/Error"
+                    not:
+                      properties:
+                        error:
+                          enum: [publication_outcome_unknown]
+
   /v1/me:
     get:
       operationId: meGet
@@ -5565,6 +5616,7 @@ paths:
             `bad_request` — the body is malformed or holds an unknown field. Also
             `bad_request` when the request carries a Confeature cookie and its
             body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -5956,6 +6008,7 @@ paths:
             Organization's last admin, whom nobody can remove: an Organization
             always keeps an admin. Nothing is changed.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -6323,6 +6376,7 @@ paths:
   /v1/products/{productId}/auditlogs:
     get:
       operationId: getProductAuditLogs
+      description: Only entries from the last 35 days are visible, including the cutoff.
       summary: List a product's config-plane change history (newest-first).
       tags: [Audit logs]
       security:
@@ -6426,7 +6480,7 @@ paths:
         ConfigCat's `get-organization-auditlogs` (its v1 read, which ConfigCat
         marks deprecated in favour of a paged v2; Confeature serves the v1
         shapes and defers the v2 paging). Every audit log item of the
-        Organization, newest first, a deleted Product's included. With neither
+        Organization from the last 35 days, including the cutoff, newest first, a deleted Product's included. With neither
         `fromUtcDateTime` nor `toUtcDateTime`, the last 7 days; with
         `fromUtcDateTime` alone, up to now; with `toUtcDateTime` alone, the 7
         days before it. A window that ends before it starts, or spans more than
@@ -7024,6 +7078,7 @@ paths:
         "400":
           description: >
             A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -7870,6 +7925,7 @@ components:
         environment and setting in different products, or a config whose
         evaluationVersion is not v2.
         Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+        Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
       content:
         application/json:
           schema:
@@ -7962,6 +8018,20 @@ components:
       schema:
         type: string
   schemas:
+    PublicationOutcomeUnknown:
+      type: object
+      additionalProperties: false
+      required: [error, snapshot_committed, operation_id]
+      properties:
+        error:
+          type: string
+          enum: [publication_outcome_unknown]
+        snapshot_committed:
+          type: boolean
+          enum: [true]
+        operation_id:
+          type: string
+          format: uuid
     TwoFactorPending:
       type: object
       additionalProperties: false

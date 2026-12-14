@@ -1579,7 +1579,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List a product's config-plane change history (newest-first). */
+    /**
+     * List a product's config-plane change history (newest-first).
+     * @description Only entries from the last 35 days are visible, including the cutoff.
+     */
     get: operations["getProductAuditLogs"];
     put?: never;
     post?: never;
@@ -1598,7 +1601,7 @@ export interface paths {
     };
     /**
      * List Audit log items for Organization
-     * @description ConfigCat's `get-organization-auditlogs` (its v1 read, which ConfigCat marks deprecated in favour of a paged v2; Confeature serves the v1 shapes and defers the v2 paging). Every audit log item of the Organization, newest first, a deleted Product's included. With neither `fromUtcDateTime` nor `toUtcDateTime`, the last 7 days; with `fromUtcDateTime` alone, up to now; with `toUtcDateTime` alone, the 7 days before it. A window that ends before it starts, or spans more than 30 days, is refused with a 400. At most 1000 items are returned, the newest: that cap is a Confeature limit, ConfigCat states none. An Organization Admin reads it with a dashboard session, a cli-token or a Public API credential; a member who is not an admin gets a 403, and an `organizationId` the caller does not act in is the generic 404, the same as one that does not exist. A management token reads any Organization with the `auditlog:read` scope. Every caller sees the same items: a change no user of the Organization made (one made with a management token, which only Confeature holds, or by the system), and Confeature's change to the Organization's plan, shows the `Confeature` actor, with no email and no reason.
+     * @description ConfigCat's `get-organization-auditlogs` (its v1 read, which ConfigCat marks deprecated in favour of a paged v2; Confeature serves the v1 shapes and defers the v2 paging). Every audit log item of the Organization from the last 35 days, including the cutoff, newest first, a deleted Product's included. With neither `fromUtcDateTime` nor `toUtcDateTime`, the last 7 days; with `fromUtcDateTime` alone, up to now; with `toUtcDateTime` alone, the 7 days before it. A window that ends before it starts, or spans more than 30 days, is refused with a 400. At most 1000 items are returned, the newest: that cap is a Confeature limit, ConfigCat states none. An Organization Admin reads it with a dashboard session, a cli-token or a Public API credential; a member who is not an admin gets a 403, and an `organizationId` the caller does not act in is the generic 404, the same as one that does not exist. A management token reads any Organization with the `auditlog:read` scope. Every caller sees the same items: a change no user of the Organization made (one made with a management token, which only Confeature holds, or by the system), and Confeature's change to the Organization's plan, shows the `Confeature` actor, with no email and no reason.
      */
     get: operations["getOrganizationAuditLogs"];
     put?: never;
@@ -2006,6 +2009,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    PublicationOutcomeUnknown: {
+      /** @enum {string} */
+      error: "publication_outcome_unknown";
+      /** @enum {boolean} */
+      snapshot_committed: true;
+      /** Format: uuid */
+      operation_id: string;
+    };
     TwoFactorPending: {
       /** @constant */
       status: "mfa_required";
@@ -4340,7 +4351,7 @@ export interface components {
         "application/xml": string;
       };
     };
-    /** @description Invalid request: a value that does not respect the setting's type or bounds, more than one value field, a predefined variation, a targeting rule that breaks a formula invariant or a limit of `featureFlagLimitations` (the message names the field, never the value), a comparison value of the wrong kind for its comparator, an empty list, a semantic version no SDK can parse, a number that is not finite, percentage options that break a rule of `percentageOptions` (integers 0 to 100 summing to 100, exactly two for a boolean setting), a prerequisite flag condition on the setting itself, on a setting that is not in this config (missing or another config's, one message), with a value of another type than its prerequisite's, or that would form a cycle of prerequisites, a segment condition on a segment that is not in this product (missing or another product's, one message), an invalid JSON Patch, a formula larger than 900000 bytes, a missing required reason, environment and setting in different products, or a config whose evaluationVersion is not v2. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+    /** @description Invalid request: a value that does not respect the setting's type or bounds, more than one value field, a predefined variation, a targeting rule that breaks a formula invariant or a limit of `featureFlagLimitations` (the message names the field, never the value), a comparison value of the wrong kind for its comparator, an empty list, a semantic version no SDK can parse, a number that is not finite, percentage options that break a rule of `percentageOptions` (integers 0 to 100 summing to 100, exactly two for a boolean setting), a prerequisite flag condition on the setting itself, on a setting that is not in this config (missing or another config's, one message), with a value of another type than its prerequisite's, or that would form a cycle of prerequisites, a segment condition on a segment that is not in this product (missing or another product's, one message), an invalid JSON Patch, a formula larger than 900000 bytes, a missing required reason, environment and setting in different products, or a config whose evaluationVersion is not v2. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
     ValueWriteBadRequest: {
       headers: {
         [name: string]: unknown;
@@ -6002,7 +6013,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description `bad_request`: the change note (reason) is over 1000 characters, or the request carries a Confeature cookie and its body is not JSON. Nothing is deleted. */
+      /** @description `bad_request`: the change note (reason) is over 1000 characters, or the request carries a Confeature cookie and its body is not JSON. Nothing is deleted. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6184,7 +6195,7 @@ export interface operations {
           "application/json": components["schemas"]["EnvironmentModel"];
         };
       };
-      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6299,7 +6310,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. */
+      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6364,7 +6375,7 @@ export interface operations {
           "application/json": components["schemas"]["EnvironmentModel"];
         };
       };
-      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6498,7 +6509,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingValue"];
         };
       };
-      /** @description Invalid request body, or env and setting do not share a product, or rolloutRules/rolloutPercentageItems is non-empty (v1 rollout rules are #890), or the value has v2 targeting rules, which this envelope would wipe: nothing is written, and the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body, or env and setting do not share a product, or rolloutRules/rolloutPercentageItems is non-empty (v1 rollout rules are #890), or the value has v2 targeting rules, which this envelope would wipe: nothing is written, and the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6922,7 +6933,7 @@ export interface operations {
           "application/json": components["schemas"]["SegmentModel"];
         };
       };
-      /** @description A field outside ConfigCat's bounds, a list longer than maxComparisonValueListLength or with an item longer than maxComparisonValueListItemLength, or a comparison value its comparator cannot read (a number or a semantic version). The message names the field, never the value. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description A field outside ConfigCat's bounds, a list longer than maxComparisonValueListLength or with an item longer than maxComparisonValueListItemLength, or a comparison value its comparator cannot read (a number or a semantic version). The message names the field, never the value. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7057,7 +7068,7 @@ export interface operations {
           "application/json": components["schemas"]["SegmentModel"];
         };
       };
-      /** @description A field outside ConfigCat's bounds, a comparison value its comparator cannot read (the message names the field, never the value), or a segment used in more than 500 (config, environment) pairs. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description A field outside ConfigCat's bounds, a comparison value its comparator cannot read (the message names the field, never the value), or a segment used in more than 500 (config, environment) pairs. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7125,7 +7136,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Targeting rules still reference the segment (the message names its usage). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Targeting rules still reference the segment (the message names its usage). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7251,7 +7262,7 @@ export interface operations {
           "application/json": components["schemas"]["TagModel"];
         };
       };
-      /** @description A field outside ConfigCat's bounds (the message names the field). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description A field outside ConfigCat's bounds (the message names the field). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7377,7 +7388,7 @@ export interface operations {
           "application/json": components["schemas"]["TagModel"];
         };
       };
-      /** @description A field outside ConfigCat's bounds, or an empty name (the message names the field). Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description A field outside ConfigCat's bounds, or an empty name (the message names the field). Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7436,7 +7447,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description The tag id is not a positive integer. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description The tag id is not a positive integer. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7614,7 +7625,7 @@ export interface operations {
           "application/json": components["schemas"]["ConfigModel"];
         };
       };
-      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7729,7 +7740,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. */
+      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7794,7 +7805,7 @@ export interface operations {
           "application/json": components["schemas"]["ConfigModel"];
         };
       };
-      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7911,7 +7922,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingModel"];
         };
       };
-      /** @description Invalid request body: `settingType` and `type` disagree, an initial value does not fit the setting type, an environment is named twice, a tag cannot be assigned (one fixed body, see `CreateSettingRequest.tags`), a field Confeature does not support yet is not empty, or a change note is required. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body: `settingType` and `type` disagree, an initial value does not fit the setting type, an environment is named twice, a tag cannot be assigned (one fixed body, see `CreateSettingRequest.tags`), a field Confeature does not support yet is not empty, or a change note is required. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8073,7 +8084,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Invalid config ID or request body, duplicate settings, unequal ID sets, or a required change note is missing. Also bad_request when a cookie request body is not JSON. */
+      /** @description Invalid config ID or request body, duplicate settings, unequal ID sets, or a required change note is missing. Also bad_request when a cookie request body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8219,7 +8230,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description A change note (reason) is required for this change, or the setting is a prerequisite of other settings (the message names them). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. */
+      /** @description A change note (reason) is required for this change, or the setting is a prerequisite of other settings (the message names them). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8286,7 +8297,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingModel"];
         };
       };
-      /** @description Invalid request body, or a tag cannot be assigned (one fixed body, see `UpdateSettingRequest.tags`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body, or a tag cannot be assigned (one fixed body, see `UpdateSettingRequest.tags`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8398,7 +8409,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description `bad_request`: the body is not JSON, misses a required field, or breaks a length, a bound or the URL rule of `CodeReferenceRequest`. `code_reference_report_limit`: the upload would create the 101st report of the config, counted after its own replace and prune; a config holds at most 100 reports (one per repository and branch). ConfigCat documents no such limit; it answers 400, the only status of the ones ConfigCat documents for this operation that fits. Nothing is written in either case, not even the prune. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description `bad_request`: the body is not JSON, misses a required field, or breaks a length, a bound or the URL rule of `CodeReferenceRequest`. `code_reference_report_limit`: the upload would create the 101st report of the config, counted after its own replace and prune; a config holds at most 100 reports (one per repository and branch). ConfigCat documents no such limit; it answers 400, the only status of the ones ConfigCat documents for this operation that fits. Nothing is written in either case, not even the prune. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8467,7 +8478,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description `bad_request`: the body is not JSON, misses a required field, or breaks a length of `DeleteRepositoryReportsRequest`. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description `bad_request`: the body is not JSON, misses a required field, or breaks a length of `DeleteRepositoryReportsRequest`. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8645,7 +8656,7 @@ export interface operations {
           "application/json": components["schemas"]["PredefinedVariationsModel"];
         };
       };
-      /** @description The body is invalid; or a reason is required for this change and none is given (`reason_required`); or there are more than 100 variations; or the ordered list is over 900,000 bytes; or a value does not match the setting's type or its value domain; or two variations have the same served value; or a `predefinedVariationId` is not a variation of this setting; or a variation in use would be deleted or have its value changed. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description The body is invalid; or a reason is required for this change and none is given (`reason_required`); or there are more than 100 variations; or the ordered list is over 900,000 bytes; or a value does not match the setting's type or its value domain; or two variations have the same served value; or a `predefinedVariationId` is not a variation of this setting; or a variation in use would be deleted or have its value changed. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8871,7 +8882,15 @@ export interface operations {
           "application/json": components["schemas"]["SdkKeysModel"];
         };
       };
-      400: components["responses"]["NotJsonWrite"];
+      /** @description `bad_request`: the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description Missing or invalid bearer token. */
       401: {
         headers: {
@@ -8937,7 +8956,7 @@ export interface operations {
           "application/json": components["schemas"]["SdkKeysModel"];
         };
       };
-      /** @description Invalid path parameter (a non-UUID id, or a slot other than `primary` / `secondary`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid path parameter (a non-UUID id, or a slot other than `primary` / `secondary`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -9011,7 +9030,7 @@ export interface operations {
           "application/json": components["schemas"]["PublishResponse"];
         };
       };
-      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. */
+      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `bad_request` when the change note (reason) is over 1000 characters; nothing is changed. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -9049,6 +9068,17 @@ export interface operations {
         };
       };
       429: components["responses"]["RateLimited"];
+      /** @description For publication_outcome_unknown the snapshot committed but its projection could not be confirmed. Keep the operation reference. Do not automatically republish, as the drafts may have changed. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json":
+            | components["schemas"]["PublicationOutcomeUnknown"]
+            | components["schemas"]["Error"];
+        };
+      };
     };
   };
   meGet: {
@@ -9333,7 +9363,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description `bad_request` — the body is malformed or holds an unknown field. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description `bad_request` — the body is malformed or holds an unknown field. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -9628,7 +9658,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Bad request. A path parameter is not a UUID, or the Member is the Organization's last admin, whom nobody can remove: an Organization always keeps an admin. Nothing is changed. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Bad request. A path parameter is not a UUID, or the Member is the Organization's last admin, whom nobody can remove: an Organization always keeps an admin. Nothing is changed. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -10510,7 +10540,7 @@ export interface operations {
           "application/json": components["schemas"]["GuardianRollbackResult"];
         };
       };
-      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description A change note (reason) is required for this change. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
