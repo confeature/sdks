@@ -184,7 +184,6 @@ export class ConfigCatClient implements IConfigCatClient {
       try {
         options.setupHooks(this.hooks);
       } catch {
-        // The caught error is dropped, never forwarded: see the class doc (#841).
         this.logger.evalError("setupHooks");
       }
     }
@@ -194,23 +193,14 @@ export class ConfigCatClient implements IConfigCatClient {
     );
     this.defaultUser = this.resolved.defaultUser;
 
-    if (!isValidConfeatureKeyFormat(sdkKey)) {
-      this.logger.invalidSdkKey(sdkKey);
-    }
-
-    if (pollingMode !== PollingMode.AutoPoll) {
-      const name = pollingMode === PollingMode.LazyLoad ? "LazyLoad" : "ManualPoll";
-      this.logger.configWarn(
-        `PollingMode.${name} is accepted but routed to AutoPoll in v1. See README.`,
-      );
-    }
+    warnOnClientOptions(sdkKey, pollingMode, this.logger);
 
     const fetcher: IConfigFetcher = new HttpConfigFetcher(this.resolved.baseUrl, this.logger);
     this.evaluator = new RolloutEvaluator(this.logger);
     this.service = new AutoPollConfigService(
       sdkKey,
       fetcher,
-      this.resolved,
+      this.localOnly ? { ...this.resolved, offline: true } : this.resolved,
       this.logger,
       this.hooks,
     );
@@ -248,10 +238,10 @@ export class ConfigCatClient implements IConfigCatClient {
         this.evaluator,
       );
       if (override !== undefined) return override;
+      if (!this.service.isReady) await this.service.waitForReady();
       const cfg = this.service.getCurrent();
       return this.evaluator.evaluate(cfg, key, defaultValue, user ?? this.defaultUser).value;
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError(key);
       return defaultValue as SettingTypeOf<T>;
     }
@@ -284,10 +274,10 @@ export class ConfigCatClient implements IConfigCatClient {
         this.evaluator,
       );
       if (overrideDetails !== undefined) return overrideDetails;
+      if (!this.service.isReady) await this.service.waitForReady();
       const cfg = this.service.getCurrent();
       return this.evaluator.evaluate(cfg, key, defaultValue, user ?? this.defaultUser);
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError(key);
       return {
         key,
@@ -303,10 +293,10 @@ export class ConfigCatClient implements IConfigCatClient {
   async getAllKeysAsync(): Promise<string[]> {
     try {
       if (this.disposed) return [];
+      if (!this.service.isReady) await this.service.waitForReady();
       const cfg = this.service.getCurrent();
       return Object.keys(cfg.settings);
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError("getAllKeysAsync");
       return [];
     }
@@ -315,6 +305,7 @@ export class ConfigCatClient implements IConfigCatClient {
   async getAllValuesAsync(user?: User): Promise<SettingKeyValue[]> {
     try {
       if (this.disposed) return [];
+      if (!this.service.isReady) await this.service.waitForReady();
       const cfg = this.service.getCurrent();
       const out: SettingKeyValue[] = [];
       for (const key of Object.keys(cfg.settings)) {
@@ -325,7 +316,6 @@ export class ConfigCatClient implements IConfigCatClient {
       }
       return out;
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError("getAllValuesAsync");
       return [];
     }
@@ -334,6 +324,7 @@ export class ConfigCatClient implements IConfigCatClient {
   async getAllValueDetailsAsync(user?: User): Promise<IEvaluationDetails[]> {
     try {
       if (this.disposed) return [];
+      if (!this.service.isReady) await this.service.waitForReady();
       const cfg = this.service.getCurrent();
       const out: IEvaluationDetails[] = [];
       for (const key of Object.keys(cfg.settings)) {
@@ -341,7 +332,6 @@ export class ConfigCatClient implements IConfigCatClient {
       }
       return out;
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError("getAllValueDetailsAsync");
       return [];
     }
@@ -350,6 +340,7 @@ export class ConfigCatClient implements IConfigCatClient {
   async getKeyAndValueAsync(variationId: string): Promise<SettingKeyValue | null> {
     try {
       if (this.disposed) return null;
+      if (!this.service.isReady) await this.service.waitForReady();
       const cfg = this.service.getCurrent();
       for (const [key, setting] of Object.entries(cfg.settings)) {
         if (setting.i === variationId && typeof setting.v?.b === "boolean") {
@@ -358,7 +349,6 @@ export class ConfigCatClient implements IConfigCatClient {
       }
       return null;
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError("getKeyAndValueAsync");
       return null;
     }
@@ -383,15 +373,11 @@ export class ConfigCatClient implements IConfigCatClient {
 
   waitForReady(): Promise<ClientCacheState> {
     try {
-      // A `LocalOnly` flag-overrides client is "ready" with local data
-      // immediately — mirrors `configcat-common`'s `ConfigCatClient.waitForReady`
-      // (returns `HasLocalOverrideFlagDataOnly` when no config service ran).
-      if (this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly) {
+      if (this.localOnly) {
         return Promise.resolve(ClientCacheState.HasLocalOverrideFlagDataOnly);
       }
       return this.service.waitForReady();
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError("waitForReady");
       return Promise.resolve(ClientCacheState.NoFlagData);
     }
@@ -422,8 +408,12 @@ export class ConfigCatClient implements IConfigCatClient {
   get isOffline(): boolean {
     return this.service.isOffline();
   }
+  private get localOnly(): boolean {
+    return this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly;
+  }
+
   setOnline(): void {
-    this.service.setOffline(false);
+    if (!this.localOnly) this.service.setOffline(false);
   }
   setOffline(): void {
     this.service.setOffline(true);
@@ -437,7 +427,6 @@ export class ConfigCatClient implements IConfigCatClient {
     try {
       this.service.dispose();
     } catch {
-      // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError("dispose");
     }
     this.hooks.clear();
@@ -497,4 +486,19 @@ function createSnapshot(
       return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser);
     },
   };
+}
+
+function warnOnClientOptions(
+  sdkKey: string,
+  pollingMode: PollingMode,
+  logger: LoggerWrapper,
+): void {
+  if (!isValidConfeatureKeyFormat(sdkKey)) {
+    logger.invalidSdkKey(sdkKey);
+  }
+
+  if (pollingMode !== PollingMode.AutoPoll) {
+    const name = pollingMode === PollingMode.LazyLoad ? "LazyLoad" : "ManualPoll";
+    logger.configWarn(`PollingMode.${name} is accepted but routed to AutoPoll in v1. See README.`);
+  }
 }

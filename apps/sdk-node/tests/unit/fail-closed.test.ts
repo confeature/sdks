@@ -175,7 +175,7 @@ describe("Fail-closed contract (US3) — every pathological input returns defaul
     client.dispose();
   });
 
-  test("getValueAsync called before first fetch completes → default, no block", async () => {
+  test("zero initial wait with fetch pending → default, no block", async () => {
     // Fetch is a promise that never resolves on this turn — but the
     // eval call must NOT wait for it.
     let resolveFetch: (r: Response) => void = () => {};
@@ -188,7 +188,8 @@ describe("Fail-closed contract (US3) — every pathological input returns defaul
           }),
       ),
     );
-    const client = new ConfigCatClient(VALID_KEY, 0, { baseUrl: BASE_URL });
+    const options = { baseUrl: BASE_URL, maxInitWaitTimeSeconds: 0 };
+    const client = new ConfigCatClient(VALID_KEY, 0, options);
     // Note: deliberately NOT awaiting waitForReady() — we want to race
     // the eval against the in-flight fetch.
     const value = await client.getValueAsync("feature.x", true);
