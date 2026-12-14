@@ -162,3 +162,13 @@ test("the startup budget is shared across staggered readers and readiness fires 
   expect(ready).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("zero wait still notifies a listener attached immediately after construction once", async () => {
+  const { client } = start({ maxInitWaitTimeSeconds: 0 });
+  const ready = vi.fn();
+  client.on("clientReady", ready);
+  await advance(0);
+  expect(ready).toHaveBeenCalledTimes(1);
+  await advance(400);
+  expect(ready).toHaveBeenCalledTimes(1);
+});

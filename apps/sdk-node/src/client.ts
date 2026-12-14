@@ -454,36 +454,20 @@ function createSnapshot(
     fetchedConfig: cfg,
     getAllKeys: () => Object.keys(cfg.settings),
     getValue<T>(key: string, defaultValue: T, user?: User): SettingTypeOf<T> {
-      // Spec 135: full-config override sources resolve through the engine
-      // (rules); map sources keep value-only resolution. Both honour
-      // LocalOnly; `undefined` means no override applies.
-      const override = evaluateOverride(
-        flagOverrides,
-        key,
-        defaultValue,
-        user ?? defaultUser,
-        evaluator,
-      );
-      if (override !== undefined) return override;
-      return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser).value;
+      const target = user ?? defaultUser;
+      const value = evaluateOverride(flagOverrides, key, defaultValue, target, evaluator);
+      if (value !== undefined) return value;
+      return evaluator.evaluate(cfg, key, defaultValue, target).value;
     },
     getValueDetails<T>(
       key: string,
       defaultValue: T,
       user?: User,
     ): IEvaluationDetails<SettingTypeOf<T>> {
-      // Spec 135 / #395: full-config override sources resolve through the
-      // engine so the details carry variationId; map sources wrap the
-      // value-only override. `undefined` means no override applies.
-      const overrideDetails = evaluateOverrideDetails(
-        flagOverrides,
-        key,
-        defaultValue,
-        user ?? defaultUser,
-        evaluator,
-      );
-      if (overrideDetails !== undefined) return overrideDetails;
-      return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser);
+      const target = user ?? defaultUser;
+      const details = evaluateOverrideDetails(flagOverrides, key, defaultValue, target, evaluator);
+      if (details !== undefined) return details;
+      return evaluator.evaluate(cfg, key, defaultValue, target);
     },
   };
 }

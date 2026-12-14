@@ -81,7 +81,8 @@ export class AutoPollConfigService {
     if (!this.offline) {
       // Start immediately. Async evaluations share the initial readiness promise.
       void this.poll();
-      if (options.maxInitWaitTimeMs === 0) this.markReady();
+      // Give subscribers attached after construction a chance to observe clientReady.
+      if (options.maxInitWaitTimeMs === 0) queueMicrotask(() => this.markReady());
     } else {
       // Offline at construction: no fetch, but ready immediately.
       this.markReady();
@@ -105,7 +106,7 @@ export class AutoPollConfigService {
   }
 
   get isReady(): boolean {
-    return this.ready;
+    return this.ready || this.options.maxInitWaitTimeMs === 0;
   }
 
   /**
@@ -258,17 +259,17 @@ export class AutoPollConfigService {
       if (this.inFlight === ac) this.inFlight = null;
     }
 
-    // A transport may still succeed after an abort. Never publish that response.
-    if (this.stopped || (ac.signal.aborted && outcome.status !== "failed")) {
-      this.inFlightRefreshPromise = null;
-      this.markReady();
-      return RefreshResult.failure(
-        this.stopped ? "Service disposed during refresh." : "Refresh aborted.",
-      );
-    }
+    const result = this.applyOutcome(outcome, ac.signal.aborted);
+    this.inFlightRefreshPromise = null;
+    this.markReady();
+    return result;
+  }
 
+  private applyOutcome(outcome: FetchOutcome, aborted: boolean): RefreshResult {
+    if (this.stopped) return RefreshResult.failure("Service disposed during refresh.");
+    // Discard successful responses delivered after cancellation.
+    if (aborted && outcome.status !== "failed") return RefreshResult.failure("Refresh aborted.");
     const now = Date.now();
-    let result: RefreshResult;
     if (outcome.status === "fetched") {
       const next = new ProjectConfig(outcome.configJson, outcome.eTag, now);
       this.cache.set(next);
@@ -277,24 +278,18 @@ export class AutoPollConfigService {
       } catch {
         /* swallow listener errors */
       }
-      result = RefreshResult.success();
+      return RefreshResult.success();
     } else if (outcome.status === "notModified") {
       // Touch the freshness stamp but keep the same parsed payload + ETag.
       const prev = this.cache.getCurrent();
       this.cache.set(prev.withFreshFetchTime(now));
-      result = RefreshResult.success();
+      return RefreshResult.success();
     } else {
       // outcome.status === "failed" — stale-on-error: cache untouched.
       // A key-free Error carrying the fixed reason: ConfigCat's API shape (an
       // errorException is present), never a library message quoting the URL (#803).
-      result = RefreshResult.failure(outcome.errorMessage, new Error(outcome.errorMessage));
+      return RefreshResult.failure(outcome.errorMessage, new Error(outcome.errorMessage));
     }
-
-    // Clear coalescence slot BEFORE resolving waiters so a follow-up
-    // refresh kicked off in the same microtask sees a clean slate.
-    this.inFlightRefreshPromise = null;
-    this.markReady();
-    return result;
   }
 
   /**
