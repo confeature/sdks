@@ -20,6 +20,8 @@
  *   - the unit's registry is `none`, or it is `blockedBy` an open issue;
  *   - the unit's gate is `pending` (nothing ships without a gate);
  *   - its version differs from the one the unit's `versionSource` declares;
+ *   - (tag mode) an npm runtime consumer of sdk-shared lacks the release order,
+ *     workspace minimum or matching build inputs at the shared version tag;
  *   - (tag mode) a unit listed in `after` is not on its registry at the version
  *     this commit declares for it, read-only;
  *   - (tag mode) the commit is not an ancestor of main (`--main-ref`, required);
@@ -53,6 +55,7 @@ import {
   GO_SDK_MODULE,
   requiredGoSdkVersion,
 } from "./go-module-release.mjs";
+import { sharedFreshnessProblem } from "./shared-freshness.mjs";
 import { JSR, jsrProblems } from "./jsr-unit.mjs";
 import { readXmlIdentity } from "./xml-identity.mjs";
 
@@ -398,7 +401,6 @@ export async function resolvePublish({
     );
 
   if (tag !== undefined) {
-    await verifyPrerequisites(unit, units, root, exists);
     if (mainRef === undefined)
       throw new Refusal("a release tag needs --main-ref: release tags are cut from main only");
     // Both are `git merge-base` arguments: one starting with `-` is an option.
@@ -408,6 +410,9 @@ export async function resolvePublish({
     ])
       if (String(v).startsWith("-"))
         throw new Refusal(`${flag} "${String(v)}" starts with -: it would be read as a git option`);
+    const problem = sharedFreshnessProblem(root, unit, units, commit, declaredVersion);
+    if (problem) throw new Refusal(problem);
+    await verifyPrerequisites(unit, units, root, exists);
     if (!isOnMain(root, commit, mainRef))
       throw new Refusal(`${commit} is not on ${mainRef}: release tags are cut from main only`);
   }
