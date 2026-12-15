@@ -33,6 +33,7 @@ import { PollingMode, type ResolvedOptions } from "./options.ts";
  *    shutdown still falls back gracefully.
  */
 export class ConfigPollService {
+  private cycle = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight: AbortController | null = null;
   /**
@@ -104,6 +105,19 @@ export class ConfigPollService {
         this.markReady();
       }
     }
+  }
+
+  /** Only a cold client waits. All readers share the original initialization deadline. */
+  beforeRead(): Promise<ClientCacheState> | undefined {
+    this.ensureFresh();
+    if (
+      this.initialFetchSettled ||
+      this.pollingMode === PollingMode.ManualPoll ||
+      this.options.maxInitWaitTimeMs === 0 ||
+      this.cache.getCurrent().configJson !== null
+    )
+      return;
+    return this.readyPromise;
   }
 
   /** Current cached payload. Never throws. */
@@ -178,6 +192,7 @@ export class ConfigPollService {
   setOffline(offline: boolean): void {
     if (this.offline === offline) return;
     this.offline = offline;
+    this.cycle++;
     if (offline) {
       if (this.timer !== null) {
         clearTimeout(this.timer);
@@ -191,6 +206,9 @@ export class ConfigPollService {
         }
         this.inFlight = null;
       }
+      this.inFlightRefreshPromise = null;
+      this.backgroundRefresh = null;
+      this.markReady();
     } else if (!this.stopped && this.pollingMode === PollingMode.AutoPoll) {
       void this.poll();
     }
@@ -209,6 +227,7 @@ export class ConfigPollService {
   private async poll(): Promise<void> {
     if (this.stopped || this.offline) return;
     if (this.pollingMode !== PollingMode.AutoPoll) return;
+    const cycle = this.cycle;
     try {
       await this.refreshAsync();
     } catch {
@@ -218,7 +237,7 @@ export class ConfigPollService {
       this.logger.fetchFailed(this.sdkKey, "poll-throw");
     }
     if (this.stopped || this.offline) return;
-    this.scheduleNext();
+    if (cycle === this.cycle) this.scheduleNext();
   }
 
   private scheduleNext(): void {
@@ -249,6 +268,7 @@ export class ConfigPollService {
   }
 
   private async refreshInner(): Promise<RefreshResult> {
+    const cycle = this.cycle;
     const ac = new AbortController();
     this.inFlight = ac;
     const timeoutHandle = setTimeout(() => {
@@ -279,6 +299,8 @@ export class ConfigPollService {
       if (this.inFlight === ac) this.inFlight = null;
     }
 
+    if (cycle !== this.cycle) return RefreshResult.failure("Client went offline during refresh.");
+
     // Disposed mid-fetch — drop the result on the floor.
     if (this.stopped) {
       this.inFlightRefreshPromise = null;
@@ -308,8 +330,11 @@ export class ConfigPollService {
       result = RefreshResult.failure(outcome.errorMessage, new Error(outcome.errorMessage));
     }
 
-    this.inFlightRefreshPromise = null;
-    this.markReady();
+    // A configChanged listener may already have started another online cycle.
+    if (cycle === this.cycle) {
+      this.inFlightRefreshPromise = null;
+      this.markReady();
+    }
     return result;
   }
 
@@ -317,6 +342,7 @@ export class ConfigPollService {
   private markReady(): void {
     if (this.initialFetchSettled) return;
     this.initialFetchSettled = true;
+    if (this.initWaitTimer !== null) clearTimeout(this.initWaitTimer);
     const current = this.cache.getCurrent();
     const state =
       current.configJson === null

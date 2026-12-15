@@ -226,7 +226,7 @@ export class ConfeatureClient implements IConfigCatClient {
       sdkKey,
       fetcher,
       cache,
-      this.resolved,
+      this.localOnly ? { ...this.resolved, offline: true } : this.resolved,
       pollingMode,
       this.logger,
       this.hooks,
@@ -252,6 +252,7 @@ export class ConfeatureClient implements IConfigCatClient {
 
   async getValueAsync<T>(key: string, defaultValue: T, user?: User): Promise<SettingTypeOf<T>> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) return defaultValue as SettingTypeOf<T>;
       // Spec 135: a full-config override source resolves through the real
       // engine (targeting rules / segments / % options); the flat-map source
@@ -260,13 +261,14 @@ export class ConfeatureClient implements IConfigCatClient {
         this.resolved.flagOverrides,
         key,
         defaultValue,
-        user ?? this.defaultUser,
+        effectiveUser,
         this.evaluator,
       );
       if (override !== undefined) return override;
-      this.service.ensureFresh();
+      const pending = this.service.beforeRead();
+      if (pending) await pending;
       const cfg = this.service.getCurrent();
-      return this.evaluator.evaluate(cfg, key, defaultValue, user ?? this.defaultUser).value;
+      return this.evaluator.evaluate(cfg, key, defaultValue, effectiveUser).value;
     } catch {
       // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError(key);
@@ -280,6 +282,7 @@ export class ConfeatureClient implements IConfigCatClient {
     user?: User,
   ): Promise<IEvaluationDetails<SettingTypeOf<T>>> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) {
         return {
           key,
@@ -296,13 +299,14 @@ export class ConfeatureClient implements IConfigCatClient {
         this.resolved.flagOverrides,
         key,
         defaultValue,
-        user ?? this.defaultUser,
+        effectiveUser,
         this.evaluator,
       );
       if (overrideDetails !== undefined) return overrideDetails;
-      this.service.ensureFresh();
+      const pending = this.service.beforeRead();
+      if (pending) await pending;
       const cfg = this.service.getCurrent();
-      return this.evaluator.evaluate(cfg, key, defaultValue, user ?? this.defaultUser);
+      return this.evaluator.evaluate(cfg, key, defaultValue, effectiveUser);
     } catch {
       // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError(key);
@@ -320,7 +324,8 @@ export class ConfeatureClient implements IConfigCatClient {
   async getAllKeysAsync(): Promise<string[]> {
     try {
       if (this.disposed) return [];
-      this.service.ensureFresh();
+      const pending = this.service.beforeRead();
+      if (pending) await pending;
       const cfg = this.service.getCurrent();
       return Object.keys(cfg.settings);
     } catch {
@@ -332,14 +337,16 @@ export class ConfeatureClient implements IConfigCatClient {
 
   async getAllValuesAsync(user?: User): Promise<SettingKeyValue[]> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) return [];
-      this.service.ensureFresh();
+      const pending = this.service.beforeRead();
+      if (pending) await pending;
       const cfg = this.service.getCurrent();
       const out: SettingKeyValue[] = [];
       for (const key of Object.keys(cfg.settings)) {
         // Default to `null` so non-boolean settings still surface a slot
         // with the configured default (`null` flags TYPE_MISMATCH for now).
-        const value = this.evaluator.evaluate(cfg, key, null, user ?? this.defaultUser).value;
+        const value = this.evaluator.evaluate(cfg, key, null, effectiveUser).value;
         out.push(new SettingKeyValue(key, value));
       }
       return out;
@@ -352,12 +359,14 @@ export class ConfeatureClient implements IConfigCatClient {
 
   async getAllValueDetailsAsync(user?: User): Promise<IEvaluationDetails[]> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) return [];
-      this.service.ensureFresh();
+      const pending = this.service.beforeRead();
+      if (pending) await pending;
       const cfg = this.service.getCurrent();
       const out: IEvaluationDetails[] = [];
       for (const key of Object.keys(cfg.settings)) {
-        out.push(this.evaluator.evaluate(cfg, key, null, user ?? this.defaultUser));
+        out.push(this.evaluator.evaluate(cfg, key, null, effectiveUser));
       }
       return out;
     } catch {
@@ -370,6 +379,8 @@ export class ConfeatureClient implements IConfigCatClient {
   async getKeyAndValueAsync(variationId: string): Promise<SettingKeyValue | null> {
     try {
       if (this.disposed) return null;
+      const pending = this.service.beforeRead();
+      if (pending) await pending;
       const cfg = this.service.getCurrent();
       for (const [key, setting] of Object.entries(cfg.settings)) {
         if (setting.i === variationId && typeof setting.v?.b === "boolean") {
@@ -404,7 +415,7 @@ export class ConfeatureClient implements IConfigCatClient {
       // A `LocalOnly` flag-overrides client is "ready" with local data
       // immediately — mirrors `configcat-common`'s `ConfigCatClient.waitForReady`
       // (returns `HasLocalOverrideFlagDataOnly` when no config service ran).
-      if (this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly) {
+      if (this.localOnly) {
         return Promise.resolve(ClientCacheState.HasLocalOverrideFlagDataOnly);
       }
       return this.service.waitForReady();
@@ -419,58 +430,7 @@ export class ConfeatureClient implements IConfigCatClient {
 
   snapshot(): IConfigCatClientSnapshot {
     const cfg = this.service.getCurrent();
-    // Capture by value so the snapshot remains a stable read-side view
-    // of the client at the moment `snapshot()` was called (spec 036 §R8).
-    const flagOverrides = this.resolved.flagOverrides;
-    // Spec 076 / #271 D2: mirror `configcat-common`'s Snapshot.cacheState
-    // logic — a `LocalOnly` flag-overrides client surfaces
-    // `HasLocalOverrideFlagDataOnly`; otherwise the cache state reflects
-    // whether a remote payload has been fetched.
-    const isLocalOnly = flagOverrides?.behaviour === OverrideBehaviour.LocalOnly;
-    const cacheState: ClientCacheState = isLocalOnly
-      ? ClientCacheState.HasLocalOverrideFlagDataOnly
-      : cfg.configJson === null
-        ? ClientCacheState.NoFlagData
-        : ClientCacheState.HasUpToDateFlagData;
-    const evaluator = this.evaluator;
-    const defaultUser = this.defaultUser;
-    return {
-      cacheState,
-      fetchedConfig: cfg,
-      getAllKeys: () => Object.keys(cfg.settings),
-      getValue<T>(key: string, defaultValue: T, user?: User): SettingTypeOf<T> {
-        // Spec 036: snapshot now honours `flagOverrides` synchronously.
-        // Spec 135: route full-config sources through the engine (rules);
-        // flat-map sources keep value-only resolution. Both honour LocalOnly.
-        const override = evaluateOverride(
-          flagOverrides,
-          key,
-          defaultValue,
-          user ?? defaultUser,
-          evaluator,
-        );
-        if (override !== undefined) return override;
-        return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser).value;
-      },
-      getValueDetails<T>(
-        key: string,
-        defaultValue: T,
-        user?: User,
-      ): IEvaluationDetails<SettingTypeOf<T>> {
-        // Spec 135 / #395: full-config override sources resolve through the
-        // engine so the details carry variationId; map sources wrap the
-        // value-only override. `undefined` means no override applies.
-        const overrideDetails = evaluateOverrideDetails(
-          flagOverrides,
-          key,
-          defaultValue,
-          user ?? defaultUser,
-          evaluator,
-        );
-        if (overrideDetails !== undefined) return overrideDetails;
-        return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser);
-      },
-    };
+    return captureSnapshot(cfg, this.resolved.flagOverrides, this.evaluator, this.defaultUser);
   }
 
   // ---- Default user ---------------------------------------------------
@@ -487,8 +447,11 @@ export class ConfeatureClient implements IConfigCatClient {
   get isOffline(): boolean {
     return this.service.isOffline();
   }
+  private get localOnly(): boolean {
+    return this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly;
+  }
   setOnline(): void {
-    this.service.setOffline(false);
+    if (!this.localOnly) this.service.setOffline(false);
   }
   setOffline(): void {
     this.service.setOffline(true);
@@ -518,3 +481,62 @@ export class ConfeatureClient implements IConfigCatClient {
  * `ConfigCatClient` keeps compiling under the Confeature namespace.
  */
 export { ConfeatureClient as ConfigCatClient };
+
+function captureSnapshot(
+  cfg: ProjectConfig,
+  flagOverrides: ResolvedOptions["flagOverrides"],
+  evaluator: RolloutEvaluator,
+  defaultUser: User | undefined,
+): IConfigCatClientSnapshot {
+  // Capture by value so the snapshot remains a stable read-side view
+  // of the client at the moment `snapshot()` was called (spec 036 §R8).
+
+  // Spec 076 / #271 D2: mirror `configcat-common`'s Snapshot.cacheState
+  // logic — a `LocalOnly` flag-overrides client surfaces
+  // `HasLocalOverrideFlagDataOnly`; otherwise the cache state reflects
+  // whether a remote payload has been fetched.
+  const isLocalOnly = flagOverrides?.behaviour === OverrideBehaviour.LocalOnly;
+  const cacheState: ClientCacheState = isLocalOnly
+    ? ClientCacheState.HasLocalOverrideFlagDataOnly
+    : cfg.configJson === null
+      ? ClientCacheState.NoFlagData
+      : ClientCacheState.HasUpToDateFlagData;
+
+  return {
+    cacheState,
+    fetchedConfig: cfg,
+    getAllKeys: () => Object.keys(cfg.settings),
+    getValue<T>(key: string, defaultValue: T, user?: User): SettingTypeOf<T> {
+      // Spec 036: snapshot now honours `flagOverrides` synchronously.
+      // Spec 135: route full-config sources through the engine (rules);
+      // flat-map sources keep value-only resolution. Both honour LocalOnly.
+      const override = evaluateOverride(
+        flagOverrides,
+        key,
+        defaultValue,
+        user ?? defaultUser,
+        evaluator,
+      );
+      if (override !== undefined) return override;
+      return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser).value;
+    },
+    getValueDetails<T>(
+      key: string,
+      defaultValue: T,
+      user?: User,
+    ): IEvaluationDetails<SettingTypeOf<T>> {
+      // Spec 135 / #395: full-config override sources resolve through the
+      // engine so the details carry variationId; map sources wrap the
+      // value-only override. `undefined` means no override applies.
+      const overrideDetails = evaluateOverrideDetails(
+        flagOverrides,
+        key,
+        defaultValue,
+        user ?? defaultUser,
+        evaluator,
+      );
+      if (overrideDetails !== undefined) return overrideDetails;
+      return evaluator.evaluate(cfg, key, defaultValue, user ?? defaultUser);
+    },
+  };
+}
