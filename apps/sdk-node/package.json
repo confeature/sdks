@@ -1,6 +1,6 @@
 {
   "name": "@confeature/sdk-node",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Confeature Node.js SDK — drop-in compatible with configcat-node.",
   "license": "MIT",
   "author": "MakerLabs",

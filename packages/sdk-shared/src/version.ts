@@ -13,4 +13,4 @@
  * Keep in sync with the major version of `apps/sdk-*` packages on
  * Confeature CDN telemetry rollovers.
  */
-export const CONFEATURE_SDK_VERSION = "0.1.0";
+export const CONFEATURE_SDK_VERSION = "0.1.1";
