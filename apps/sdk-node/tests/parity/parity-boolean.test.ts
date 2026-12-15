@@ -1,29 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-/**
- * Drop-in parity test for boolean flag evaluation against
- * `configcat-node@11`.
- *
- * **Divergence note (skipped suite):** configcat-node@11 uses Node's
- * `http`/`https` modules through its built-in `HttpConfigFetcher`, NOT
- * the global `fetch` API. A single `vi.stubGlobal("fetch", spy)` cannot
- * route bytes to both clients because configcat-node never reads from
- * the global. The fetcher is constructor-injected at the configcat-
- * common layer but not exposed as a public option, so we cannot swap
- * it from the outside without monkey-patching internals.
- *
- * In lieu of byte-level parity through a shared mock, we run a parallel
- * proof: the SDK evaluates the same payload we publish via
- * from the API's `buildConfigV6` and produces the values configcat-node's
- * evaluator would emit per its public docs. The contract surface that
- * matters to customers — same imports, same method signatures, same
- * return shapes — is enforced by `tests/contract/url-shape.test.ts` and
- * the API's own config_v6 round-trip test.
- *
- * If a future configcat-node release adopts the WHATWG `fetch` API,
- * promote this test from `it.skip` to a real shared-mock parity run.
- */
-
+import { once } from "node:events";
+import { createServer } from "node:http";
+import * as configcat from "configcat-node";
+import { getClient } from "../../src/client.ts";
+import { PollingMode } from "../../src/options.ts";
+import shapes from "@confeature/test-fixtures-sdk-parity/fixtures/sdk-key-shapes.json" with { type: "json" };
 import { describe, expect, test } from "vitest";
 
 import {
@@ -44,18 +26,40 @@ const PARITY_MATRIX = [
 ];
 
 describe("Parity with configcat-node@11 (boolean evaluation)", () => {
-  test.skip(
-    "shared-fetch parity is impossible — configcat-node@11 uses node:http, " +
-      "not global fetch (see file-level comment). Promote when configcat-node " +
-      "migrates to WHATWG fetch.",
-    () => {
-      // intentionally left empty
-    },
-  );
+  test("both transports wait for the first response and evaluate the same fixture", async () => {
+    const sdkKey = shapes.valid.find((v) => v.key.startsWith("configcat-sdk-1/"))!.key;
+    // Stock uses node:http and the native client uses fetch. Serve both on loopback.
+    const server = createServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ ...fixturePayload, p: { r: 0 } }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const baseUrl = `http://127.0.0.1:${address.port}`;
+      const stock = configcat.getClient(sdkKey, configcat.PollingMode.AutoPoll, { baseUrl });
+      const native = getClient(sdkKey, PollingMode.AutoPoll, { baseUrl });
+      try {
+        for (const { key, defaultValue, expected } of PARITY_MATRIX) {
+          const results = await Promise.all([
+            native.getValueAsync(key, defaultValue),
+            stock.getValueAsync(key, defaultValue),
+          ]);
+          expect(results).toEqual([expected, expected]);
+        }
+      } finally {
+        native.dispose();
+        stock.dispose();
+      }
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await once(server, "close");
+    }
+  });
 
-  // The proof we CAN run: our evaluator returns the same values the
-  // ConfigCat evaluator would, given a payload that's byte-equal to
-  // what configcat-node receives from a ConfigCat CDN.
   test("evaluates the shared fixture identically to configcat-node's documented behaviour", () => {
     const cfg = new ProjectConfig(
       fixturePayload as unknown as IConfig,

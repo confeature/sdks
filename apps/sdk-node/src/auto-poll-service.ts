@@ -45,10 +45,11 @@ export class AutoPollConfigService {
    */
   private inFlightRefreshPromise: Promise<RefreshResult> | null = null;
   private stopped = false;
+  private cycle = 0;
   private offline: boolean;
-  private readyPromise: Promise<ClientCacheState>;
+  private readonly readyPromise: Promise<ClientCacheState>;
   private resolveReady: ((state: ClientCacheState) => void) | null = null;
-  private initialFetchSettled = false;
+  private ready = false;
   private readonly initWaitTimer: ReturnType<typeof setTimeout> | null;
 
   constructor(
@@ -69,7 +70,7 @@ export class AutoPollConfigService {
     // Optional `maxInitWaitTimeMs` guard: even if the initial fetch
     // never settles (e.g. the CDN is down forever), `waitForReady`
     // resolves after this budget with the cache state at that moment.
-    if (options.maxInitWaitTimeMs >= 0) {
+    if (options.maxInitWaitTimeMs > 0) {
       this.initWaitTimer = setTimeout(() => {
         this.markReady();
       }, options.maxInitWaitTimeMs);
@@ -78,10 +79,10 @@ export class AutoPollConfigService {
     }
 
     if (!this.offline) {
-      // Cold start — kick the first poll on next tick. We don't await it
-      // from the constructor (constructors aren't async); the caller
-      // uses `waitForReady()` to gate on initial freshness.
+      // Start immediately. Async evaluations share the initial readiness promise.
       void this.poll();
+      // Give subscribers attached after construction a chance to observe clientReady.
+      if (options.maxInitWaitTimeMs === 0) queueMicrotask(() => this.markReady());
     } else {
       // Offline at construction: no fetch, but ready immediately.
       this.markReady();
@@ -102,6 +103,10 @@ export class AutoPollConfigService {
    */
   waitForReady(): Promise<ClientCacheState> {
     return this.readyPromise;
+  }
+
+  get isReady(): boolean {
+    return this.ready || this.options.maxInitWaitTimeMs === 0;
   }
 
   /**
@@ -141,10 +146,11 @@ export class AutoPollConfigService {
     this.markReady();
   }
 
-  /** Toggle online mode. `false` stops polling; `true` re-arms it. */
+  /** Going offline stops polling and releases waiting readers. */
   setOffline(offline: boolean): void {
     if (this.offline === offline) return;
     this.offline = offline;
+    ++this.cycle;
     if (offline) {
       if (this.timer !== null) {
         clearTimeout(this.timer);
@@ -158,8 +164,17 @@ export class AutoPollConfigService {
         }
         this.inFlight = null;
       }
+      this.markReady();
     } else if (!this.stopped) {
-      void this.poll();
+      // Let the aborted request drain before resuming a single polling loop.
+      const cycle = this.cycle;
+      if (this.inFlightRefreshPromise) {
+        void this.inFlightRefreshPromise.then(() => {
+          if (cycle === this.cycle) void this.poll();
+        });
+      } else {
+        void this.poll();
+      }
     }
   }
 
@@ -172,6 +187,8 @@ export class AutoPollConfigService {
   /** One poll iteration: refresh, then schedule the next. */
   private async poll(): Promise<void> {
     if (this.stopped || this.offline) return;
+    const cycle = this.cycle;
+    const start = performance.now();
     try {
       await this.refreshAsync();
     } catch {
@@ -180,15 +197,12 @@ export class AutoPollConfigService {
       // (#803, FR-002) — the same rule as the refresh path.
       this.logger.fetchFailed(this.sdkKey, "poll-throw");
     }
-    if (this.stopped || this.offline) return;
-    this.scheduleNext();
-  }
-
-  private scheduleNext(): void {
-    if (this.stopped || this.offline) return;
+    if (this.stopped || this.offline || cycle !== this.cycle) return;
+    const delay = Math.max(0, this.options.pollIntervalMs - (performance.now() - start));
     this.timer = setTimeout(() => {
+      this.timer = null;
       void this.poll();
-    }, this.options.pollIntervalMs);
+    }, delay);
   }
 
   /**
@@ -245,15 +259,17 @@ export class AutoPollConfigService {
       if (this.inFlight === ac) this.inFlight = null;
     }
 
-    // Disposed mid-fetch — drop the result on the floor.
-    if (this.stopped) {
-      this.inFlightRefreshPromise = null;
-      this.markReady();
-      return RefreshResult.failure("Service disposed during refresh.");
-    }
+    const result = this.applyOutcome(outcome, ac.signal.aborted);
+    this.inFlightRefreshPromise = null;
+    this.markReady();
+    return result;
+  }
 
+  private applyOutcome(outcome: FetchOutcome, aborted: boolean): RefreshResult {
+    if (this.stopped) return RefreshResult.failure("Service disposed during refresh.");
+    // Discard successful responses delivered after cancellation.
+    if (aborted && outcome.status !== "failed") return RefreshResult.failure("Refresh aborted.");
     const now = Date.now();
-    let result: RefreshResult;
     if (outcome.status === "fetched") {
       const next = new ProjectConfig(outcome.configJson, outcome.eTag, now);
       this.cache.set(next);
@@ -262,24 +278,18 @@ export class AutoPollConfigService {
       } catch {
         /* swallow listener errors */
       }
-      result = RefreshResult.success();
+      return RefreshResult.success();
     } else if (outcome.status === "notModified") {
       // Touch the freshness stamp but keep the same parsed payload + ETag.
       const prev = this.cache.getCurrent();
       this.cache.set(prev.withFreshFetchTime(now));
-      result = RefreshResult.success();
+      return RefreshResult.success();
     } else {
       // outcome.status === "failed" — stale-on-error: cache untouched.
       // A key-free Error carrying the fixed reason: ConfigCat's API shape (an
       // errorException is present), never a library message quoting the URL (#803).
-      result = RefreshResult.failure(outcome.errorMessage, new Error(outcome.errorMessage));
+      return RefreshResult.failure(outcome.errorMessage, new Error(outcome.errorMessage));
     }
-
-    // Clear coalescence slot BEFORE resolving waiters so a follow-up
-    // refresh kicked off in the same microtask sees a clean slate.
-    this.inFlightRefreshPromise = null;
-    this.markReady();
-    return result;
   }
 
   /**
@@ -287,8 +297,9 @@ export class AutoPollConfigService {
    * Subsequent calls are no-ops.
    */
   private markReady(): void {
-    if (this.initialFetchSettled) return;
-    this.initialFetchSettled = true;
+    if (this.ready) return;
+    this.ready = true;
+    if (this.initWaitTimer !== null) clearTimeout(this.initWaitTimer);
     const current = this.cache.getCurrent();
     const state =
       current.configJson === null

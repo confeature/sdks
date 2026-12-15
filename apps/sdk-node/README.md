@@ -141,7 +141,11 @@ Common log events you might see:
   getClient(sdkKey, PollingMode.AutoPoll, { pollIntervalSeconds: 30 });
   ```
 - Minimum 1 second (lower values clamped + Warn log).
-- Background-only — `getValueAsync` never blocks on a fetch.
+- On startup, asynchronous reads share the initial wait (up to 5 seconds by default).
+  Set `maxInitWaitTimeSeconds` to zero for immediate reads or a negative value to wait
+  until the first request settles. Snapshots remain synchronous.
+- Subsequent reads use cached data during refresh. The interval runs from the start
+  of each poll. If a request takes longer, the next poll starts after it finishes.
 - ETag-aware — `304 Not Modified` responses skip parsing.
 - Stale-on-error — if a poll fails, the previously-fetched config continues to serve.
 
@@ -161,7 +165,7 @@ Three tiers, all required (constitution Principle VI + agent definition):
 
 - **Unit** — `tests/unit/`: evaluator, polling timer, cache, logger, SDK-key redaction.
 - **Contract** — `tests/contract/`: verifies the request URL and headers against ConfigCat's wire contract. (The round-trip of the API's published `config_v6.json` through the engine is tested on the API side.)
-- **Parity** — `tests/parity/`: spins up both `@confeature/sdk-node` and `configcat-node` against a shared stubbed `fetch`, asserts identical return values. **Required on every CI build.**
+- **Parity** — `tests/parity/`: spins up both `@confeature/sdk-node` and `configcat-node` against one loopback HTTP fixture, asserts identical return values. **Required on every CI build.**
 
 Run from the repo root:
 
