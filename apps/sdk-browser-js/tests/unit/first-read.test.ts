@@ -6,7 +6,7 @@ import {
   OverrideBehaviour,
   deriveCacheKeySync,
 } from "@confeature/sdk-shared";
-import { ConfeatureClient, PollingMode, type IAutoPollOptions } from "../../src/index.ts";
+import { ConfeatureClient, User, PollingMode, type IAutoPollOptions } from "../../src/index.ts";
 
 const key = "confeature-sdk-1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const clients: ConfeatureClient[] = [];
@@ -147,4 +147,33 @@ test("local-only overrides never start a remote read", async () => {
   c.setOffline();
   c.setOnline();
   expect(replies).toHaveLength(0);
+});
+
+test("a cold read keeps the user selected at call time", async () => {
+  const replies = delayed();
+  const c = client();
+  const first = new User("first");
+  c.setDefaultUser(first);
+  const single = c.getValueDetailsAsync("flag", false);
+  const all = c.getAllValueDetailsAsync();
+  c.setDefaultUser(new User("second"));
+  replies[0]!(response());
+  expect((await single).user).toBe(first);
+  expect((await all)[0]?.user).toBe(first);
+});
+
+test("a reconnect inside configChanged preserves the new refresh", async () => {
+  const replies = delayed();
+  const c = client();
+  c.once("configChanged", () => {
+    c.setOffline();
+    c.setOnline();
+  });
+  replies[0]!(response());
+  await vi.advanceTimersByTimeAsync(1);
+  const refresh = c.forceRefreshAsync();
+  expect(replies).toHaveLength(2);
+  replies[1]!(response(false));
+  await refresh;
+  expect(await c.getValueAsync("flag", true)).toBe(false);
 });

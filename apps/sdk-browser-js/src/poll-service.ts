@@ -336,8 +336,11 @@ export class ConfigPollService {
       result = RefreshResult.failure(outcome.errorMessage, new Error(outcome.errorMessage));
     }
 
-    this.inFlightRefreshPromise = null;
-    this.markReady();
+    // A configChanged listener may already have started another online cycle.
+    if (cycle === this.cycle) {
+      this.inFlightRefreshPromise = null;
+      this.markReady();
+    }
     return result;
   }
 

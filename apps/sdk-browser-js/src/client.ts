@@ -252,6 +252,7 @@ export class ConfeatureClient implements IConfigCatClient {
 
   async getValueAsync<T>(key: string, defaultValue: T, user?: User): Promise<SettingTypeOf<T>> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) return defaultValue as SettingTypeOf<T>;
       // Spec 135: a full-config override source resolves through the real
       // engine (targeting rules / segments / % options); the flat-map source
@@ -260,14 +261,14 @@ export class ConfeatureClient implements IConfigCatClient {
         this.resolved.flagOverrides,
         key,
         defaultValue,
-        user ?? this.defaultUser,
+        effectiveUser,
         this.evaluator,
       );
       if (override !== undefined) return override;
       const pending = this.service.beforeRead();
       if (pending) await pending;
       const cfg = this.service.getCurrent();
-      return this.evaluator.evaluate(cfg, key, defaultValue, user ?? this.defaultUser).value;
+      return this.evaluator.evaluate(cfg, key, defaultValue, effectiveUser).value;
     } catch {
       // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError(key);
@@ -281,6 +282,7 @@ export class ConfeatureClient implements IConfigCatClient {
     user?: User,
   ): Promise<IEvaluationDetails<SettingTypeOf<T>>> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) {
         return {
           key,
@@ -297,14 +299,14 @@ export class ConfeatureClient implements IConfigCatClient {
         this.resolved.flagOverrides,
         key,
         defaultValue,
-        user ?? this.defaultUser,
+        effectiveUser,
         this.evaluator,
       );
       if (overrideDetails !== undefined) return overrideDetails;
       const pending = this.service.beforeRead();
       if (pending) await pending;
       const cfg = this.service.getCurrent();
-      return this.evaluator.evaluate(cfg, key, defaultValue, user ?? this.defaultUser);
+      return this.evaluator.evaluate(cfg, key, defaultValue, effectiveUser);
     } catch {
       // The caught error is dropped, never forwarded: see the class doc (#841).
       this.logger.evalError(key);
@@ -335,6 +337,7 @@ export class ConfeatureClient implements IConfigCatClient {
 
   async getAllValuesAsync(user?: User): Promise<SettingKeyValue[]> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) return [];
       const pending = this.service.beforeRead();
       if (pending) await pending;
@@ -343,7 +346,7 @@ export class ConfeatureClient implements IConfigCatClient {
       for (const key of Object.keys(cfg.settings)) {
         // Default to `null` so non-boolean settings still surface a slot
         // with the configured default (`null` flags TYPE_MISMATCH for now).
-        const value = this.evaluator.evaluate(cfg, key, null, user ?? this.defaultUser).value;
+        const value = this.evaluator.evaluate(cfg, key, null, effectiveUser).value;
         out.push(new SettingKeyValue(key, value));
       }
       return out;
@@ -356,13 +359,14 @@ export class ConfeatureClient implements IConfigCatClient {
 
   async getAllValueDetailsAsync(user?: User): Promise<IEvaluationDetails[]> {
     try {
+      const effectiveUser = user ?? this.defaultUser;
       if (this.disposed) return [];
       const pending = this.service.beforeRead();
       if (pending) await pending;
       const cfg = this.service.getCurrent();
       const out: IEvaluationDetails[] = [];
       for (const key of Object.keys(cfg.settings)) {
-        out.push(this.evaluator.evaluate(cfg, key, null, user ?? this.defaultUser));
+        out.push(this.evaluator.evaluate(cfg, key, null, effectiveUser));
       }
       return out;
     } catch {
