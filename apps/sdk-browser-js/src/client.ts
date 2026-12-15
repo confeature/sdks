@@ -226,7 +226,7 @@ export class ConfeatureClient implements IConfigCatClient {
       sdkKey,
       fetcher,
       cache,
-      this.resolved,
+      this.localOnly ? { ...this.resolved, offline: true } : this.resolved,
       pollingMode,
       this.logger,
       this.hooks,
@@ -415,7 +415,7 @@ export class ConfeatureClient implements IConfigCatClient {
       // A `LocalOnly` flag-overrides client is "ready" with local data
       // immediately — mirrors `configcat-common`'s `ConfigCatClient.waitForReady`
       // (returns `HasLocalOverrideFlagDataOnly` when no config service ran).
-      if (this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly) {
+      if (this.localOnly) {
         return Promise.resolve(ClientCacheState.HasLocalOverrideFlagDataOnly);
       }
       return this.service.waitForReady();
@@ -447,8 +447,11 @@ export class ConfeatureClient implements IConfigCatClient {
   get isOffline(): boolean {
     return this.service.isOffline();
   }
+  private get localOnly(): boolean {
+    return this.resolved.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly;
+  }
   setOnline(): void {
-    this.service.setOffline(false);
+    if (!this.localOnly) this.service.setOffline(false);
   }
   setOffline(): void {
     this.service.setOffline(true);

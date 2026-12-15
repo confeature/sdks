@@ -146,6 +146,8 @@ test("local-only overrides never start a remote read", async () => {
   expect(await c.getValueAsync("other", false)).toBe(false);
   c.setOffline();
   c.setOnline();
+  expect(c.isOffline).toBe(true);
+  expect((await c.forceRefreshAsync()).isSuccess).toBe(false);
   expect(replies).toHaveLength(0);
 });
 

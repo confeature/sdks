@@ -5,7 +5,6 @@ import {
   type FetchOutcome,
   type IConfigFetcher,
   type LoggerWrapper,
-  OverrideBehaviour,
   ProjectConfig,
   RefreshResult,
 } from "@confeature/sdk-shared";
@@ -81,7 +80,7 @@ export class ConfigPollService {
       this.initWaitTimer = null;
     }
 
-    if (this.offline || options.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly) {
+    if (this.offline) {
       // Offline at construction: no fetch, but ready immediately.
       this.markReady();
       return;
@@ -108,10 +107,8 @@ export class ConfigPollService {
     }
   }
 
-  /** Current cached payload. Never throws. */
   /** Only a cold client waits. All readers share the original initialization deadline. */
   beforeRead(): Promise<ClientCacheState> | undefined {
-    if (this.options.flagOverrides?.behaviour === OverrideBehaviour.LocalOnly) return;
     this.ensureFresh();
     if (
       this.initialFetchSettled ||
@@ -123,6 +120,7 @@ export class ConfigPollService {
     return this.readyPromise;
   }
 
+  /** Current cached payload. Never throws. */
   getCurrent(): ProjectConfig {
     return this.cache.getCurrent();
   }
@@ -211,11 +209,7 @@ export class ConfigPollService {
       this.inFlightRefreshPromise = null;
       this.backgroundRefresh = null;
       this.markReady();
-    } else if (
-      !this.stopped &&
-      this.pollingMode === PollingMode.AutoPoll &&
-      this.options.flagOverrides?.behaviour !== OverrideBehaviour.LocalOnly
-    ) {
+    } else if (!this.stopped && this.pollingMode === PollingMode.AutoPoll) {
       void this.poll();
     }
   }
