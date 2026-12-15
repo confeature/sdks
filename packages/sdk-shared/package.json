@@ -1,6 +1,6 @@
 {
   "name": "@confeature/sdk-shared",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Runtime-agnostic evaluator, wire types, and utilities shared by every Confeature SDK.",
   "license": "MIT",
   "author": "MakerLabs",
