@@ -375,6 +375,13 @@ function fixture(publish, sdks, files = {}) {
     join(root, MANIFEST),
     JSON.stringify({ sdks, tagFormat: "sdk-{name}-v{version}", publish }),
   );
+  for (const entry of publish.filter((entry) => entry.registry === "npm")) {
+    mkdirSync(join(root, entry.path), { recursive: true });
+    writeFileSync(
+      join(root, entry.path, "package.json"),
+      JSON.stringify({ name: entry.coordinates }),
+    );
+  }
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
@@ -468,6 +475,7 @@ describe("every refusal fails closed", () => {
           name: "b",
           gate: "b",
           coordinates: "@x/b",
+          path: "b",
           versionSource: { file: "b/v.txt", pattern: "^version=(\\S+)$" },
         }),
       ],
