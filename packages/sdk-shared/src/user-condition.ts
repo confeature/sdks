@@ -25,7 +25,8 @@ import {
 } from "./comparators.ts";
 import { type IUserCondition, UserComparator } from "./config-json.ts";
 import type { ConditionOutcome, EvaluateContext } from "./evaluator.ts";
-import type { LoggerWrapper } from "./logger.ts";
+import { EvaluateLogBuilder } from "./eval-log.ts";
+import { LogLevel, type LoggerWrapper } from "./logger.ts";
 import type { getUserAttribute } from "./user.ts";
 
 type Attribute = NonNullable<ReturnType<typeof getUserAttribute>>;
@@ -143,7 +144,7 @@ function compareTypedAttribute(
       const r = attributeAsSemVer(attrName, attrValue);
       return r.ok
         ? evaluateSemVerIsOneOf(r.value, list, cmp === UserComparator.SemVerIsNotOneOf)
-        : invalidAttribute(logger, ctx, r.error);
+        : invalidAttribute(logger, ctx, condition, r);
     }
     case UserComparator.SemVerLess:
     case UserComparator.SemVerLessOrEquals:
@@ -157,7 +158,7 @@ function compareTypedAttribute(
       const r = attributeAsSemVer(attrName, attrValue);
       return r.ok
         ? evaluateSemVerRelation(r.value, cmp, sv)
-        : invalidAttribute(logger, ctx, r.error);
+        : invalidAttribute(logger, ctx, condition, r);
     }
     case UserComparator.NumberEquals:
     case UserComparator.NumberNotEquals:
@@ -170,7 +171,7 @@ function compareTypedAttribute(
       const r = attributeAsNumber(attrName, attrValue);
       return r.ok
         ? evaluateNumberRelation(r.value, cmp, dv)
-        : invalidAttribute(logger, ctx, r.error);
+        : invalidAttribute(logger, ctx, condition, r);
     }
     case UserComparator.DateTimeBefore:
     case UserComparator.DateTimeAfter: {
@@ -179,14 +180,14 @@ function compareTypedAttribute(
       const r = attributeAsUnixTimeSeconds(attrName, attrValue);
       return r.ok
         ? evaluateDateTimeRelation(r.value, dv, cmp === UserComparator.DateTimeBefore)
-        : invalidAttribute(logger, ctx, r.error);
+        : invalidAttribute(logger, ctx, condition, r);
     }
     case UserComparator.ArrayContainsAnyOf:
     case UserComparator.ArrayNotContainsAnyOf: {
       const r = attributeAsStringArray(attrName, attrValue);
       return r.ok
         ? evaluateArrayContainsAnyOf(r.value, list, cmp === UserComparator.ArrayNotContainsAnyOf)
-        : invalidAttribute(logger, ctx, r.error);
+        : invalidAttribute(logger, ctx, condition, r);
     }
     case UserComparator.SensitiveArrayContainsAnyOf:
     case UserComparator.SensitiveArrayNotContainsAnyOf: {
@@ -199,42 +200,28 @@ function compareTypedAttribute(
             contextSalt,
             cmp === UserComparator.SensitiveArrayNotContainsAnyOf,
           )
-        : invalidAttribute(logger, ctx, r.error);
+        : invalidAttribute(logger, ctx, condition, r);
     }
     default:
       return { error: `unknown comparator ${String(cmp)}` };
   }
 }
 
-/**
- * Surface a typed-attribute conversion failure (bad semver / number /
- * datetime / array) — record the error for FR-016 AND emit the WARN 3004 that
- * ConfigCat logs per such rule (the rule is then ignored). `error` is the
- * `cannot evaluate, the User.<attr> attribute is invalid (<reason>)` message;
- * we split out the attribute + reason for the WARN.
- */
 function invalidAttribute(
   logger: LoggerWrapper,
   ctx: EvaluateContext,
-  error: string,
+  condition: IUserCondition,
+  failure: { error: string; reason: string },
 ): ConditionOutcome {
-  ctx.state.errorMessage ??= error;
-  const m = /^cannot evaluate, the User\.(.+?) attribute is invalid \((.+)\)$/u.exec(error);
-  if (m) {
-    logger.userObjectAttributeIsInvalid(ctx.key, m[1]!, m[2]!);
+  ctx.state.errorMessage ??= failure.error;
+  if (logger.isEnabled(LogLevel.Warn)) {
+    const description = new EvaluateLogBuilder().appendUserCondition(condition).toString();
+    logger.userObjectAttributeIsInvalid(ctx.key, condition.a, failure.reason, description);
   }
-  return { error };
+  return { error: failure.error };
 }
 
-/**
- * Surface a malformed CONFIG comparison value (#509). configcat-common
- * validates the operand before the user attribute for the semver / number /
- * datetime comparators; a malformed operand is reported with a distinct WARN
- * 3004 (NO "please check the User.<attr>…" suffix, unlike the
- * user-attribute path) and the rule is ignored. `error` is the
- * `comparison value '<v>' is invalid (<reason>)` message; we split out the
- * value + reason for the WARN.
- */
+// A malformed operand wins even when the user attribute is also invalid.
 function invalidComparisonValue(
   logger: LoggerWrapper,
   ctx: EvaluateContext,
