@@ -33,6 +33,10 @@ export function diagnose(
       return [text, exception];
     }
     if (!logger.isEnabled(LogLevel.Error)) return [text, exception];
+    // Expose only the SDK-generated type explanation. Keep the caller stack
+    // and the original details object out of custom sinks and hooks.
+    const cause = new TypeError(exception.message);
+    delete cause.stack;
     logger.evaluationFailure(
       1002,
       new FormattableLogMessage(
@@ -40,6 +44,7 @@ export function diagnose(
         ["evaluate", key, "defaultValue", value],
         ["Failed to execute ", " for setting '", "'. Returning the `", "` parameter: '", "'."],
       ),
+      cause,
     );
     return [text, exception];
   }

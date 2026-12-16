@@ -226,8 +226,12 @@ export class LoggerWrapper {
     );
   }
 
-  evaluationFailure(id: 1000 | 1001 | 1002, message: FormattableLogMessage): void {
-    this.emit(LogLevel.Error, id, message);
+  evaluationFailure(
+    id: 1000 | 1001 | 1002,
+    message: FormattableLogMessage,
+    exception?: TypeError,
+  ): void {
+    this.emit(LogLevel.Error, id, message, exception);
   }
 
   keyNotFound(key: string): void {

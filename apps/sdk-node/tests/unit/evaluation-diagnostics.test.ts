@@ -44,6 +44,8 @@ test("generic diagnostics distinguish an answered false from four kinds of fallb
   );
   try {
     const evaluate = async (key: string) => classify(await client.getValueDetailsAsync(key, false));
+    const hook = vi.fn();
+    client.on("clientError", hook);
     expect(await evaluate("disabled")).toBe("unavailable");
     expect(fetchMock).not.toHaveBeenCalled();
     client.setOnline();
@@ -55,6 +57,22 @@ test("generic diagnostics distinguish an answered false from four kinds of fallb
     expect(log.mock.calls.filter(([level]) => level === 1).map(([, id]) => id)).toEqual([
       1000, 1001, 1002, 1002,
     ]);
+
+    // A value-only caller relies on the logger or hook for the cause.
+    log.mockClear();
+    hook.mockClear();
+    expect(await client.getValueAsync("number", "private-default")).toBe("private-default");
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledTimes(1);
+    const [level, id, message, error] = log.mock.calls[0]!;
+    expect([level, id]).toEqual([1, 1002]);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain(
+      "Setting's type was Int but the default value's type was string",
+    );
+    expect(error.stack).toBeUndefined();
+    expect(hook).toHaveBeenCalledWith(String(message), error);
+    expect(String(message) + String(error)).not.toMatch(/private-default|confeature-sdk-1/);
   } finally {
     client.dispose();
     vi.unstubAllGlobals();
