@@ -15,6 +15,7 @@ import {
   SegmentComparator,
   SettingType,
 } from "./config-json.ts";
+import { diagnose, wrongDefault } from "./evaluation-diagnostics.ts";
 import { sha1 } from "./hash.ts";
 import { EVAL_LOG_EVENT_ID, EvaluateLogBuilder, settingValueToString } from "./eval-log.ts";
 import { LogLevel, type LoggerWrapper } from "./logger.ts";
@@ -227,12 +228,26 @@ export class RolloutEvaluator {
   ): IEvaluationDetails<SettingTypeOf<T>> {
     const fetchTime = config.fetchTime > 0 ? new Date(config.fetchTime) : undefined;
     try {
+      if (config.configJson === null) {
+        return this.details(
+          key,
+          defaultValue,
+          fetchTime,
+          user,
+          ...diagnose(this.logger, key, defaultValue, { id: 1000 }),
+        );
+      }
       const settings = config.settings;
       const setting = ownValue(settings, key);
 
       if (!setting) {
-        this.logger.keyNotFound(key);
-        return this.details(key, defaultValue, fetchTime, user, "Setting not found.");
+        return this.details(
+          key,
+          defaultValue,
+          fetchTime,
+          user,
+          ...diagnose(this.logger, key, defaultValue, { id: 1001 }),
+        );
       }
 
       const expectedType = EXPECTED_JS_TYPE[setting.t];
@@ -245,13 +260,15 @@ export class RolloutEvaluator {
       // Branch 6 + `configcat-js`); otherwise the default's JS primitive
       // type must match the setting's declared `SettingType`.
       if (defaultValue !== null && typeof defaultValue !== expectedType) {
-        this.logger.typeMismatch(key, `${expectedType} default`, typeof defaultValue);
         return this.details(
           key,
           defaultValue,
           fetchTime,
           user,
-          "Default value type does not match the setting type.",
+          ...diagnose(this.logger, key, defaultValue, {
+            id: 1002,
+            exception: wrongDefault(setting.t, defaultValue),
+          }),
         );
       }
 
@@ -321,11 +338,18 @@ export class RolloutEvaluator {
         matchedPercentageOption: result.matchedOption,
       };
     } catch (err) {
-      // A prerequisite cycle fail-closes with ConfigCat's distinct ERROR 1002
-      // (naming the setting + the chain), not the generic evaluation-error path.
       if (err instanceof CircularDependencyError) {
-        this.logger.circularDependency(key, err.cycle);
-        return this.details(key, defaultValue, fetchTime, user, err.message, err);
+        return this.details(
+          key,
+          defaultValue,
+          fetchTime,
+          user,
+          ...diagnose(this.logger, key, defaultValue, {
+            id: 1002,
+            exception: new Error(err.message),
+            cycle: err.cycle,
+          }),
+        );
       }
       this.logger.evalError(key, err);
       return this.details(key, defaultValue, fetchTime, user, "Unexpected evaluation error.", err);
