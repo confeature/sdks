@@ -278,9 +278,6 @@ function isSegment(value: unknown): value is ISegment {
  * Flag rules retain their existing evaluation-time checks.
  */
 export function isConfigShape(value: unknown): value is IConfig {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as Record<string, unknown>;
-  if (typeof v["p"] !== "object" || v["p"] === null) return false;
-  if (typeof v["f"] !== "object" || v["f"] === null) return false;
-  return !("s" in v) || (Array.isArray(v["s"]) && v["s"].every(isSegment));
+  if (!isRecord(value) || !isRecord(value.p) || !isRecord(value.f)) return false;
+  return !("s" in value) || (Array.isArray(value.s) && value.s.every(isSegment));
 }

@@ -152,6 +152,33 @@ describe("Fail-closed contract (US3) — every pathological input returns defaul
     }
   });
 
+  test.each([
+    { p: [], f: {} },
+    { p: { r: 0 }, f: [] },
+    { p: { r: 0 }, f: {}, s: [null] },
+  ])("keeps the last valid snapshot after a malformed refresh (%j)", async (invalid) => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify(goodPayload)))
+        .mockResolvedValueOnce(new Response(JSON.stringify(invalid))),
+    );
+    const client = new ConfigCatClient(VALID_KEY, 0, {
+      baseUrl: BASE_URL,
+      logger: captureLogger().logger,
+    });
+    try {
+      await client.waitForReady();
+      expect(await client.getValueAsync("feature.dark-mode", false)).toBe(true);
+      const refresh = await client.forceRefreshAsync();
+      expect(refresh.isSuccess).toBe(false);
+      expect(await client.getValueAsync("feature.dark-mode", false)).toBe(true);
+    } finally {
+      client.dispose();
+    }
+  });
+
   test("non-JSON response body → default + PARSE_FAILED log", async () => {
     const sink = captureLogger();
     vi.stubGlobal(
