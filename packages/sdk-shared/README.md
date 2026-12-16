@@ -85,3 +85,10 @@ For 1002, a mismatched default (formerly `TYPE_MISMATCH`) returns a
 do not change these details. String defaults are redacted and missing-key
 messages omit the list of available flags. Treat flag names as sensitive
 when forwarding messages to another service.
+
+## Reading optional segments
+
+A config_v6 document may omit its segment list. TypeScript consumers that
+read `config.s.length` directly should use `(config.s ?? []).length`.
+The SDK treats an omitted list like an empty list during evaluation. An
+explicit `null` or a malformed segment fails validation before cache replacement.

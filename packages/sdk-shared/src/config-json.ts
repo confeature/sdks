@@ -17,14 +17,14 @@
  * but never evaluated.
  */
 
-/** Top-level config envelope — `{p, f, s}`. */
+/** Top-level config envelope — `{p, f, s?}`. */
 export interface IConfig {
   /** Preferences (CDN metadata). */
   p: IPreferences;
   /** Feature flags / settings, keyed by setting key. */
   f: Record<string, ISetting>;
-  /** Segments (empty in v1). */
-  s: ISegment[];
+  /** Omitted when there are no segments. Read with `config.s ?? []`. */
+  s?: ISegment[];
 }
 
 /** Preferences block. */
@@ -221,17 +221,66 @@ export const SegmentComparator = {
 } as const;
 export type SegmentComparator = (typeof SegmentComparator)[keyof typeof SegmentComparator];
 
-/**
- * Best-effort runtime validation: does the parsed JSON match the
- * top-level `{p, f, s}` shape? Used by the fetcher to short-circuit
- * PARSE_FAILED. Does NOT type-narrow rules / segments — those are parsed
- * permissively.
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isSegmentRule(value: unknown): value is IUserCondition {
+  if (!isRecord(value) || typeof value.a !== "string") return false;
+  const { c, s, d, l } = value;
+  if (
+    typeof c !== "number" ||
+    !Number.isInteger(c) ||
+    c < 0 ||
+    c > UserComparator.ArrayNotContainsAnyOf
+  )
+    return false;
+  if ("s" in value && typeof s !== "string") return false;
+  if ("d" in value && !Number.isFinite(d)) return false;
+  if ("l" in value && (!Array.isArray(l) || !l.every((item) => typeof item === "string")))
+    return false;
+
+  // Match the operand read by each comparator family in user-condition.ts.
+  switch (c) {
+    case UserComparator.SemVerLess:
+    case UserComparator.SemVerLessOrEquals:
+    case UserComparator.SemVerGreater:
+    case UserComparator.SemVerGreaterOrEquals:
+    case UserComparator.SensitiveTextEquals:
+    case UserComparator.SensitiveTextNotEquals:
+    case UserComparator.TextEquals:
+    case UserComparator.TextNotEquals:
+      return s !== undefined;
+    case UserComparator.NumberEquals:
+    case UserComparator.NumberNotEquals:
+    case UserComparator.NumberLess:
+    case UserComparator.NumberLessOrEquals:
+    case UserComparator.NumberGreater:
+    case UserComparator.NumberGreaterOrEquals:
+    case UserComparator.DateTimeBefore:
+    case UserComparator.DateTimeAfter:
+      return d !== undefined;
+    default:
+      return l !== undefined;
+  }
+}
+
+function isSegment(value: unknown): value is ISegment {
+  return (
+    isRecord(value) &&
+    typeof value.n === "string" &&
+    Array.isArray(value.r) &&
+    value.r.every(isSegmentRule)
+  );
+}
+
+/** Validate the envelope and supplied segments on fetch and cache reads.
+ * Flag rules retain their existing evaluation-time checks.
  */
 export function isConfigShape(value: unknown): value is IConfig {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   if (typeof v["p"] !== "object" || v["p"] === null) return false;
   if (typeof v["f"] !== "object" || v["f"] === null) return false;
-  if (!Array.isArray(v["s"])) return false;
-  return true;
+  return !("s" in v) || (Array.isArray(v["s"]) && v["s"].every(isSegment));
 }

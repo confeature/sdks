@@ -118,7 +118,7 @@ describe("full-config override — threads the full {p,f,s} blob (T007, INV-4)",
   it("the segment scenario config carries salt + segments", () => {
     const config = cases[0]?.config as IConfig;
     expect(config.p.s.length).toBeGreaterThan(0); // salt present
-    expect(config.s.length).toBeGreaterThan(0); // segments present
+    expect(config.s?.length).toBeGreaterThan(0); // segments present
   });
 
   it("a segment-targeted flag resolves through the threaded config", () => {

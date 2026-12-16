@@ -131,6 +131,27 @@ describe("Fail-closed contract (US3) — every pathological input returns defaul
     client.dispose();
   });
 
+  test.each([
+    { s: undefined, accepted: true },
+    { s: [], accepted: true },
+    { s: null, accepted: false },
+    { s: [{ n: "test", r: [null] }], accepted: false },
+  ])("validates segments before evaluation ($s)", async ({ s, accepted }) => {
+    const sink = captureLogger();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...goodPayload, s }))),
+    );
+    const client = new ConfigCatClient(VALID_KEY, 0, { baseUrl: BASE_URL, logger: sink.logger });
+    try {
+      await client.waitForReady();
+      expect(await client.getValueAsync("feature.dark-mode", false)).toBe(accepted);
+      expect(sink.eventIds().includes(SdkErrorCode.PARSE_FAILED)).toBe(!accepted);
+    } finally {
+      client.dispose();
+    }
+  });
+
   test("non-JSON response body → default + PARSE_FAILED log", async () => {
     const sink = captureLogger();
     vi.stubGlobal(
