@@ -103,7 +103,8 @@ export class ConfigCatConsoleLogger implements IConfigCatLogger {
         console.error(line + this.eol, exception ?? "");
         break;
       case LogLevel.Warn:
-        console.warn(line + this.eol);
+        // Keep each targeting warning on one line without changing custom logger inputs.
+        console.warn((eventId === 3004 ? oneLine(line) : line) + this.eol);
         break;
       case LogLevel.Info:
         console.info(line + this.eol);
@@ -383,6 +384,13 @@ export class LoggerWrapper {
       }
     }
   }
+}
+
+function oneLine(text: string): string {
+  return text.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}]/gu,
+    (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
 }
 
 function levelName(level: LogLevel): string {
