@@ -73,3 +73,15 @@ cd packages/sdk-shared
 vp run build
 vp run test
 ```
+
+## Evaluation diagnostics
+
+Check `isDefaultValue` before interpreting a result. A successful evaluation
+can return the same value as the fallback. Evaluation failures now emit
+numeric error IDs. Use 1000 for an unavailable configuration and 1001 for a
+missing key (formerly `KEY_NOT_FOUND`). Both leave `errorException` undefined.
+For 1002, a mismatched default (formerly `TYPE_MISMATCH`) returns a
+`TypeError`, while a prerequisite cycle returns an `Error`. Logging filters
+do not change these details. String defaults are redacted and missing-key
+messages omit the list of available flags. Treat flag names as sensitive
+when forwarding messages to another service.

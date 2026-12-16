@@ -79,7 +79,7 @@ describe("#826 — a flag keyed __proto__", () => {
     const details = evaluator.evaluate(config, "__proto__", false);
     expect(details.value).toBe(false);
     expect(details.isDefaultValue).toBe(true);
-    expect(details.errorMessage).toBe("Setting not found.");
+    expect(details.errorMessage).toContain("the key was not found in config JSON");
   });
 
   test("a flag-overrides map keyed __proto__ resolves under LocalOnly", () => {

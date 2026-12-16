@@ -45,7 +45,7 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     expect(evaluator.evaluate(cfg, "feature.y", true).value).toBe(false);
   });
 
-  test("returns default + logs KEY_NOT_FOUND when key missing", () => {
+  test("returns default + logs 1001 when key missing", () => {
     const sink = vi.fn();
     const logger = new LoggerWrapper({ level: 4, eol: "\n", log: sink });
     const evaluator = new RolloutEvaluator(logger);
@@ -54,8 +54,8 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     expect(details.value).toBe(false);
     expect(details.isDefaultValue).toBe(true);
     expect(sink).toHaveBeenCalled();
-    const eventIds = sink.mock.calls.map((c) => String(c[1]));
-    expect(eventIds).toContain("KEY_NOT_FOUND");
+    const eventIds = sink.mock.calls.map((c) => c[1]);
+    expect(eventIds).toContain(1001);
   });
 
   test("resolves a non-boolean setting type to its typed value", () => {
@@ -71,7 +71,7 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     expect(details.variationId).toBe("vs");
   });
 
-  test("returns default + logs TYPE_MISMATCH when default type disagrees with the setting type", () => {
+  test("returns default + logs 1002 when default type disagrees with the setting type", () => {
     // The TYPE_MISMATCH discipline is preserved for every type: a boolean
     // default against a t: 1 string setting still fails closed.
     const sink = vi.fn();
@@ -83,10 +83,10 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     const details = evaluator.evaluate(cfg, "feature.string", false);
     expect(details.value).toBe(false);
     expect(details.isDefaultValue).toBe(true);
-    expect(sink.mock.calls.some((c) => String(c[1]) === "TYPE_MISMATCH")).toBe(true);
+    expect(sink.mock.calls.some((c) => c[1] === 1002)).toBe(true);
   });
 
-  test("returns default + logs TYPE_MISMATCH when default value type disagrees (boolean setting)", () => {
+  test("returns default + logs 1002 when default value type disagrees (boolean setting)", () => {
     const sink = vi.fn();
     const logger = new LoggerWrapper({ level: 2, eol: "\n", log: sink });
     const evaluator = new RolloutEvaluator(logger);
@@ -96,10 +96,10 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     const details = evaluator.evaluate(cfg, "feature.bool", "string-default");
     expect(details.value).toBe("string-default");
     expect(details.isDefaultValue).toBe(true);
-    expect(sink.mock.calls.some((c) => String(c[1]) === "TYPE_MISMATCH")).toBe(true);
+    expect(sink.mock.calls.some((c) => c[1] === 1002)).toBe(true);
   });
 
-  test("returns default + logs TYPE_MISMATCH when default value type disagrees (int setting)", () => {
+  test("returns default + logs 1002 when default value type disagrees (int setting)", () => {
     const sink = vi.fn();
     const logger = new LoggerWrapper({ level: 2, eol: "\n", log: sink });
     const evaluator = new RolloutEvaluator(logger);
@@ -109,10 +109,10 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     const details = evaluator.evaluate(cfg, "feature.int", "string-default");
     expect(details.value).toBe("string-default");
     expect(details.isDefaultValue).toBe(true);
-    expect(sink.mock.calls.some((c) => String(c[1]) === "TYPE_MISMATCH")).toBe(true);
+    expect(sink.mock.calls.some((c) => c[1] === 1002)).toBe(true);
   });
 
-  test("returns default + logs TYPE_MISMATCH when default value type disagrees (double setting)", () => {
+  test("returns default + logs 1002 when default value type disagrees (double setting)", () => {
     const sink = vi.fn();
     const logger = new LoggerWrapper({ level: 2, eol: "\n", log: sink });
     const evaluator = new RolloutEvaluator(logger);
@@ -122,7 +122,7 @@ describe("RolloutEvaluator (typed, fail-closed)", () => {
     const details = evaluator.evaluate(cfg, "feature.double", false);
     expect(details.value).toBe(false);
     expect(details.isDefaultValue).toBe(true);
-    expect(sink.mock.calls.some((c) => String(c[1]) === "TYPE_MISMATCH")).toBe(true);
+    expect(sink.mock.calls.some((c) => c[1] === 1002)).toBe(true);
   });
 
   test("returns default when v.b is null / undefined", () => {

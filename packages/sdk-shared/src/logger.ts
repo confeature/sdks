@@ -100,7 +100,10 @@ export class ConfigCatConsoleLogger implements IConfigCatLogger {
     const line = `[${levelName(level)}] [${eventId}] ${formatted}`;
     switch (level) {
       case LogLevel.Error:
-        console.error(line + this.eol, exception ?? "");
+        console.error(
+          (typeof eventId === "number" ? oneLine(line) : line) + this.eol,
+          exception ?? "",
+        );
         break;
       case LogLevel.Warn:
         // Keep each targeting warning on one line without changing custom logger inputs.
@@ -221,6 +224,14 @@ export class LoggerWrapper {
       `Failed to parse config payload (key=${redactSdkKey(sdkKey)}).`,
       exception,
     );
+  }
+
+  evaluationFailure(
+    id: 1000 | 1001 | 1002,
+    message: FormattableLogMessage,
+    exception?: TypeError,
+  ): void {
+    this.emit(LogLevel.Error, id, message, exception);
   }
 
   keyNotFound(key: string): void {
@@ -344,10 +355,18 @@ export class LoggerWrapper {
    * cycle path (`[a -> b -> a]`). Mirrors common-js `circularDependencyDetected`.
    */
   circularDependency(key: string, cycle: string): void {
-    this.emit(
-      LogLevel.Error,
-      "1002",
-      `failed to evaluate setting '${key}' (circular dependency detected between the following depending flags: [${cycle}])`,
+    if (!this.isEnabled(LogLevel.Error)) return;
+    this.evaluationFailure(
+      1002,
+      new FormattableLogMessage(
+        ["KEY", "CYCLE"],
+        [key, cycle],
+        [
+          "failed to evaluate setting '",
+          "' (circular dependency detected between the following depending flags: [",
+          "])",
+        ],
+      ),
     );
   }
 
