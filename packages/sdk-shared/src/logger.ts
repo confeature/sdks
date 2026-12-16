@@ -42,8 +42,14 @@ export class FormattableLogMessage {
   constructor(
     public readonly argNames: readonly string[],
     public readonly argValues: readonly unknown[],
-    private readonly template: string,
+    private readonly template: string | readonly string[],
   ) {}
+
+  /** For positional messages, mask argValues before joining these fixed fragments.
+   * toString() and the default console logger render the original values. */
+  get strings(): readonly string[] | undefined {
+    return typeof this.template === "string" ? undefined : this.template;
+  }
 
   /**
    * Default formatting — substitutes `{name}` placeholders in
@@ -55,6 +61,13 @@ export class FormattableLogMessage {
   }
 
   get defaultFormattedMessage(): string {
+    if (typeof this.template !== "string") {
+      let rendered = this.template[0] ?? "";
+      for (const [index, value] of this.argValues.entries()) {
+        rendered += String(value) + (this.template[index + 1] ?? "");
+      }
+      return rendered;
+    }
     let out = this.template;
     for (let i = 0; i < this.argNames.length; i++) {
       const name = this.argNames[i];
@@ -90,7 +103,8 @@ export class ConfigCatConsoleLogger implements IConfigCatLogger {
         console.error(line + this.eol, exception ?? "");
         break;
       case LogLevel.Warn:
-        console.warn(line + this.eol);
+        // Keep each targeting warning on one line without changing custom logger inputs.
+        console.warn((eventId === 3004 ? oneLine(line) : line) + this.eol);
         break;
       case LogLevel.Info:
         console.info(line + this.eol);
@@ -129,6 +143,34 @@ export class NullLogger implements IConfigCatLogger {
     _exception?: unknown,
   ): void {
     /* intentional no-op */
+  }
+}
+
+const attributeFields = Object.freeze(["CONDITION", "KEY", "REASON", "ATTRIBUTE_NAME"]);
+const attributeFragments = Object.freeze([
+  "Cannot evaluate condition (",
+  ") for setting '",
+  "' (",
+  "). Please check the User.",
+  " attribute and make sure that its value corresponds to the comparison operator.",
+]);
+const comparisonFields = Object.freeze(["KEY", "REASON"]);
+const comparisonFragments = Object.freeze([
+  "cannot evaluate certain targeting rules of setting '",
+  "' (",
+  ")",
+]);
+
+// The evaluation trace has a byte-stable legacy rendering. Custom sinks
+// can instead use the reference SDK's positional fields and fixed fragments.
+class InvalidAttributeMessage extends FormattableLogMessage {
+  constructor(condition: string, key: string, reason: string, attribute: string) {
+    super(attributeFields, [condition, key, reason, attribute], attributeFragments);
+  }
+
+  override get defaultFormattedMessage(): string {
+    const [, key, reason, attribute] = this.argValues.map(String);
+    return `cannot evaluate certain targeting rules of setting '${key}' (the User.${attribute} attribute is invalid (${reason})); please check the User.${attribute} attribute and make sure that its value corresponds to the comparison operator`;
   }
 }
 
@@ -272,28 +314,27 @@ export class LoggerWrapper {
    * 3004 with the comparator-specific reason; the rule is ignored. Mirrors
    * common-js `userObjectAttributeIsInvalid`.
    */
-  userObjectAttributeIsInvalid(key: string, attributeName: string, reason: string): void {
+  userObjectAttributeIsInvalid(
+    key: string,
+    attributeName: string,
+    reason: string,
+    condition = `User.${attributeName}`,
+  ): void {
+    if (!this.isEnabled(LogLevel.Warn)) return;
     this.emit(
       LogLevel.Warn,
-      "3004",
-      `cannot evaluate certain targeting rules of setting '${key}' (the User.${attributeName} attribute is invalid (${reason})); please check the User.${attributeName} attribute and make sure that its value corresponds to the comparison operator`,
+      3004,
+      new InvalidAttributeMessage(condition, key, reason, attributeName),
     );
   }
 
-  /**
-   * A targeting-rule comparator's CONFIG comparison value is malformed (bad
-   * semver / number operand). configcat-common validates the operand before the
-   * user attribute (#509) and logs a distinct WARN 3004 — note there is NO
-   * "please check the User.<attr>…" suffix, since the fault is in the config,
-   * not the user. `innerMessage` is the full `comparison value '<v>' is invalid
-   * (<reason>)` text. Mirrors common-js `RolloutEvaluator`'s comparison-value
-   * error path.
-   */
+  /** Keep the SDK's separate configuration warning without blaming the user. */
   comparisonValueIsInvalid(key: string, innerMessage: string): void {
+    if (!this.isEnabled(LogLevel.Warn)) return;
     this.emit(
       LogLevel.Warn,
-      "3004",
-      `cannot evaluate certain targeting rules of setting '${key}' (${innerMessage})`,
+      3004,
+      new FormattableLogMessage(comparisonFields, [key, innerMessage], comparisonFragments),
     );
   }
 
@@ -343,6 +384,13 @@ export class LoggerWrapper {
       }
     }
   }
+}
+
+function oneLine(text: string): string {
+  return text.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}]/gu,
+    (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
 }
 
 function levelName(level: LogLevel): string {

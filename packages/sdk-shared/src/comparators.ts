@@ -334,15 +334,23 @@ export function evaluateSensitiveArrayContainsAnyOf(
 // ---------------------------------------------------------------------------
 
 /** Result of an attribute conversion: the typed value, or an error string. */
-type ConvertResult<T> = { ok: true; value: T } | { ok: false; error: string };
+interface ConversionFailure {
+  ok: false;
+  error: string;
+  reason: string;
+}
 
-const invalidAttr = (attr: string, reason: string): { ok: false; error: string } => ({
+type ConvertResult<T> = { ok: true; value: T } | ConversionFailure;
+
+const invalidAttr = (attr: string, reason: string): ConversionFailure => ({
   ok: false,
+  reason,
   error: `cannot evaluate, the User.${attr} attribute is invalid (${reason})`,
 });
 
-const invalidComparisonValue = (value: string, reason: string): { ok: false; error: string } => ({
+const invalidComparisonValue = (value: string, reason: string): ConversionFailure => ({
   ok: false,
+  reason,
   error: `comparison value '${value}' is invalid (${reason})`,
 });
 
