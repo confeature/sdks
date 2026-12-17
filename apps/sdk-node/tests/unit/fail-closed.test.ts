@@ -131,6 +131,54 @@ describe("Fail-closed contract (US3) — every pathological input returns defaul
     client.dispose();
   });
 
+  test.each([
+    { s: undefined, accepted: true },
+    { s: [], accepted: true },
+    { s: null, accepted: false },
+    { s: [{ n: "test", r: [null] }], accepted: false },
+  ])("validates segments before evaluation ($s)", async ({ s, accepted }) => {
+    const sink = captureLogger();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...goodPayload, s }))),
+    );
+    const client = new ConfigCatClient(VALID_KEY, 0, { baseUrl: BASE_URL, logger: sink.logger });
+    try {
+      await client.waitForReady();
+      expect(await client.getValueAsync("feature.dark-mode", false)).toBe(accepted);
+      expect(sink.eventIds().includes(SdkErrorCode.PARSE_FAILED)).toBe(!accepted);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  test.each([
+    { p: [], f: {} },
+    { p: { r: 0 }, f: [] },
+    { p: { r: 0 }, f: {}, s: [null] },
+  ])("keeps the last valid snapshot after a malformed refresh (%j)", async (invalid) => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify(goodPayload)))
+        .mockResolvedValueOnce(new Response(JSON.stringify(invalid))),
+    );
+    const client = new ConfigCatClient(VALID_KEY, 0, {
+      baseUrl: BASE_URL,
+      logger: captureLogger().logger,
+    });
+    try {
+      await client.waitForReady();
+      expect(await client.getValueAsync("feature.dark-mode", false)).toBe(true);
+      const refresh = await client.forceRefreshAsync();
+      expect(refresh.isSuccess).toBe(false);
+      expect(await client.getValueAsync("feature.dark-mode", false)).toBe(true);
+    } finally {
+      client.dispose();
+    }
+  });
+
   test("non-JSON response body → default + PARSE_FAILED log", async () => {
     const sink = captureLogger();
     vi.stubGlobal(

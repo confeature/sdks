@@ -369,6 +369,28 @@ describe("DenoFileConfigCache — Deno.writeTextFile roundtrip", () => {
       stub.restore();
     }
   });
+
+  test.each([
+    { s: undefined, accepted: true },
+    { s: [], accepted: true },
+    { s: null, accepted: false },
+    { s: [null], accepted: false },
+  ])("hydrate() accepts valid segments only ($s)", ({ s, accepted }) => {
+    const config = { p: { r: 0 }, f: {}, s };
+    const root = makeTempDir();
+    const stub = stubDenoHappy();
+    try {
+      writeFileSync(
+        join(root, "badshape.json"),
+        JSON.stringify({ config, etag: null, fetchedAt: 1 }),
+      );
+      const { wrapper } = makeLogger();
+      const cache = new DenoFileConfigCache("badshape", "filesystem", wrapper, root);
+      expect(cache.getCurrent().configJson).toEqual(accepted ? config : null);
+    } finally {
+      stub.restore();
+    }
+  });
 });
 
 describe("Cache key format (FR-020)", () => {

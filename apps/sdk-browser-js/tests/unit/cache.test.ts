@@ -112,6 +112,19 @@ describe("BrowserConfigCache — localStorage roundtrip", () => {
     const cache = new BrowserConfigCache(key, "localStorage", makeLogger());
     expect(cache.getCurrent().configJson).toBeNull();
   });
+
+  test.each([
+    { s: undefined, accepted: true },
+    { s: [], accepted: true },
+    { s: null, accepted: false },
+    { s: [null], accepted: false },
+  ])("hydrate() accepts valid segments only ($s)", ({ s, accepted }) => {
+    const config = { p: { r: 0 }, f: {}, s };
+    const key = "confeature:cache:v1:abc12345abc12345abc12345abc12345";
+    globalThis.localStorage.setItem(key, JSON.stringify({ config, etag: null, fetchedAt: 1 }));
+    const cache = new BrowserConfigCache(key, "localStorage", makeLogger());
+    expect(cache.getCurrent().configJson).toEqual(accepted ? config : null);
+  });
 });
 
 describe("BrowserConfigCache — memory fallback paths", () => {

@@ -375,6 +375,20 @@ describe("HttpConfigFetcher — error transport branches", () => {
 });
 
 describe("HttpConfigFetcher — parse failure branches", () => {
+  test.each([
+    { s: undefined, status: "fetched" },
+    { s: [], status: "fetched" },
+    { s: null, status: "failed" },
+    { s: [null], status: "failed" },
+  ])("validates optional segments ($s)", async ({ s, status }) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ p: { r: 0 }, f: {}, s })),
+    );
+    const out = await makeFetcher().fetchAsync(null, new AbortController().signal);
+    expect(out.status).toBe(status);
+    if (out.status === "failed") expect(out.errorCode).toBe("PARSE_FAILED");
+  });
+
   test("body is not valid JSON → PARSE_FAILED", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response("definitely not json", { status: 200 }),
@@ -386,7 +400,7 @@ describe("HttpConfigFetcher — parse failure branches", () => {
     }
   });
 
-  test("body shape is not {p,f,s} → PARSE_FAILED", async () => {
+  test("body lacks preferences and flags → PARSE_FAILED", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ hello: "world" }), { status: 200 }),
     );
