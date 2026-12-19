@@ -834,7 +834,7 @@ export interface paths {
     put?: never;
     /**
      * Create a segment
-     * @description Creates a segment in the product: one user condition, with a legacy comparator (`RolloutRuleComparator`) and a comparison value string, which targeting rules reference with `isIn` or `isNotIn`. A list comparator's value is comma-separated; `contains` and `doesNotContain` compare the whole value; a number may use a decimal comma. A sensitive comparison value is stored in cleartext and served hashed, its context salt being the segment's name. A management token also needs config:publish. Aligned with ConfigCat's create-segment.
+     * @description Creates a segment in the product: one user condition, with a legacy comparator (`RolloutRuleComparator`) and a comparison value string, which targeting rules reference with `isIn` or `isNotIn`. A list comparator's value is comma-separated; `contains` and `doesNotContain` compare the whole value; a number may use a decimal comma. A sensitive comparison value is stored in cleartext and served hashed, its context salt being the segment's name. A management token also needs config:publish. Aligned with ConfigCat's create-segment. The optional `reason` query parameter is a Confeature addition that ConfigCat's segment API does not have: it is the change note recorded on the audit entry, and it is required (400 `reason_required`) when the segment's product requires a reason for changes.
      */
     post: operations["createSegment"];
     delete?: never;
@@ -860,13 +860,13 @@ export interface paths {
     get: operations["getSegment"];
     /**
      * Update a segment
-     * @description Updates a segment: a field that is absent or null keeps its value. The edit goes live, with no publish call, in every environment whose targeting rules reference the segment — at most 500 (config, environment) pairs; a segment used by more is refused with a 400 naming the bound. Renaming a segment re-hashes its sensitive comparison values. A management token also needs config:publish. Aligned with ConfigCat's update-segment.
+     * @description Updates a segment: a field that is absent or null keeps its value. The edit goes live, with no publish call, in every environment whose targeting rules reference the segment — at most 500 (config, environment) pairs; a segment used by more is refused with a 400 naming the bound. Renaming a segment re-hashes its sensitive comparison values. A management token also needs config:publish. Aligned with ConfigCat's update-segment. The optional `reason` query parameter is a Confeature addition that ConfigCat's segment API does not have: it is the change note recorded on the audit entry, and it is required (400 `reason_required`) when the segment's product requires a reason for changes.
      */
     put: operations["updateSegment"];
     post?: never;
     /**
      * Delete a segment
-     * @description Deletes a segment. A segment that targeting rules still reference is refused with a 400 naming its usage, and nothing is deleted. A management token also needs config:publish. Aligned with ConfigCat's delete-segment.
+     * @description Deletes a segment. A segment that targeting rules still reference is refused with a 400 naming its usage, and nothing is deleted. A management token also needs config:publish. Aligned with ConfigCat's delete-segment. The optional `reason` query parameter is a Confeature addition that ConfigCat's segment API does not have: it is the change note recorded on the audit entry, and it is required (400 `reason_required`) when the segment's product requires a reason for changes.
      */
     delete: operations["deleteSegment"];
     options?: never;
@@ -4430,7 +4430,7 @@ export interface components {
     ConfigIfNoneMatch: string;
     /** @description The SDK's name and version, as every ConfigCat-compatible SDK sends it. Informational: it feeds the server-side deprecation signal and never changes the response. */
     ConfigSdkVersion: string;
-    /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. */
+    /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
     ValueWriteReason: string;
     /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
     ValueWriteBypassApproval: "true" | "false";
@@ -6722,7 +6722,7 @@ export interface operations {
   replaceSettingValueV2: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
         reason?: components["parameters"]["ValueWriteReason"];
         /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
         bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
@@ -6799,7 +6799,7 @@ export interface operations {
   updateSettingValueV2: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
         reason?: components["parameters"]["ValueWriteReason"];
         /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
         bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
@@ -6943,7 +6943,10 @@ export interface operations {
   };
   createSegment: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
       header?: never;
       path: {
         /** @description Identifier of the Product (UUID). */
@@ -6966,7 +6969,7 @@ export interface operations {
           "application/json": components["schemas"]["SegmentModel"];
         };
       };
-      /** @description A field outside ConfigCat's bounds, a list longer than maxComparisonValueListLength or with an item longer than maxComparisonValueListItemLength, or a comparison value its comparator cannot read (a number or a semantic version). The message names the field, never the value. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description A field outside ConfigCat's bounds, a list longer than maxComparisonValueListLength or with an item longer than maxComparisonValueListItemLength, or a comparison value its comparator cannot read (a number or a semantic version). The message names the field, never the value. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `reason_required` when the product requires a change note and the `reason` query parameter is missing or blank. Nothing is written. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7078,7 +7081,10 @@ export interface operations {
   };
   updateSegment: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
       header?: never;
       path: {
         /** @description Identifier of the Segment (UUID). */
@@ -7101,7 +7107,7 @@ export interface operations {
           "application/json": components["schemas"]["SegmentModel"];
         };
       };
-      /** @description A field outside ConfigCat's bounds, a comparison value its comparator cannot read (the message names the field, never the value), or a segment used in more than 500 (config, environment) pairs. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description A field outside ConfigCat's bounds, a comparison value its comparator cannot read (the message names the field, never the value), or a segment used in more than 500 (config, environment) pairs. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `reason_required` when the product requires a change note and the `reason` query parameter is missing or blank. Nothing is written. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -7152,7 +7158,10 @@ export interface operations {
   };
   deleteSegment: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
       header?: never;
       path: {
         /** @description Identifier of the Segment (UUID). */
@@ -7169,7 +7178,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Targeting rules still reference the segment (the message names its usage). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description Targeting rules still reference the segment (the message names its usage). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `reason_required` when the product requires a change note and the `reason` query parameter is missing or blank. Nothing is written. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.17.0
+  version: 0.18.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -2919,10 +2919,16 @@ paths:
         hashed, its context salt being the segment's name. A management
         token also needs config:publish. Aligned with ConfigCat's
         create-segment.
+        The optional `reason` query parameter is a Confeature addition that
+        ConfigCat's segment API does not have: it is the change note recorded
+        on the audit entry, and it is required (400 `reason_required`) when
+        the segment's product requires a reason for changes.
       tags: [Segments]
       security:
         - bearerAuth: []
         - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
       requestBody:
         required: true
         content:
@@ -2939,6 +2945,7 @@ paths:
         "400":
           description: >
             A field outside ConfigCat's bounds, a list longer than maxComparisonValueListLength or with an item longer than maxComparisonValueListItemLength, or a comparison value its comparator cannot read (a number or a semantic version). The message names the field, never the value. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `reason_required` when the product requires a change note and the `reason` query parameter is missing or blank. Nothing is written.
             Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
@@ -3038,10 +3045,16 @@ paths:
         naming the bound. Renaming a segment re-hashes its sensitive
         comparison values. A management token also needs config:publish.
         Aligned with ConfigCat's update-segment.
+        The optional `reason` query parameter is a Confeature addition that
+        ConfigCat's segment API does not have: it is the change note recorded
+        on the audit entry, and it is required (400 `reason_required`) when
+        the segment's product requires a reason for changes.
       tags: [Segments]
       security:
         - bearerAuth: []
         - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
       requestBody:
         required: true
         content:
@@ -3058,6 +3071,7 @@ paths:
         "400":
           description: >
             A field outside ConfigCat's bounds, a comparison value its comparator cannot read (the message names the field, never the value), or a segment used in more than 500 (config, environment) pairs. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `reason_required` when the product requires a change note and the `reason` query parameter is missing or blank. Nothing is written.
             Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
@@ -3101,16 +3115,23 @@ paths:
         refused with a 400 naming its usage, and nothing is deleted. A
         management token also needs config:publish. Aligned with ConfigCat's
         delete-segment.
+        The optional `reason` query parameter is a Confeature addition that
+        ConfigCat's segment API does not have: it is the change note recorded
+        on the audit entry, and it is required (400 `reason_required`) when
+        the segment's product requires a reason for changes.
       tags: [Segments]
       security:
         - bearerAuth: []
         - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
       responses:
         "204":
           description: The segment was deleted.
         "400":
           description: >
             Targeting rules still reference the segment (the message names its usage). Nothing is deleted. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `reason_required` when the product requires a change note and the `reason` query parameter is missing or blank. Nothing is written.
             Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
           content:
             application/json:
@@ -7760,7 +7781,9 @@ components:
         maxLength: 1000
       description: >
         The change note for the audit log. Required (400 reason_required)
-        when the environment or its product requires a reason for changes.
+        when the write's scope requires a reason for changes: the
+        environment or its product for a value write, the product for a
+        segment write.
     ValueWriteBypassApproval:
       in: query
       name: bypassApproval
