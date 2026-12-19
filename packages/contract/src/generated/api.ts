@@ -743,12 +743,13 @@ export interface paths {
     };
     /**
      * Get the per-environment value for a setting
-     * @description Returns the setting's value in this environment, projected into the SettingValue envelope. Every (environment, config, setting) triple has exactly one value row — the value is canonical, not an optional override — so the read always returns a value, mirroring ConfigCat's get-value behaviour where every setting has a value in every environment.
+     * @description Returns the setting's value in this environment, projected into the SettingValue envelope. Every (environment, config, setting) triple has exactly one value row — the value is canonical, not an optional override — so the read always returns a value, mirroring ConfigCat's get-value behaviour where every setting has a value in every environment. On a Config V1 config (`evaluationVersion: v1`) the envelope carries the value's Config V1 `rolloutRules` and `rolloutPercentageItems`, with each comparison value normalized as it was stored (list items trimmed, empty items dropped, a decimal comma read as a point). On a Config V2 config both arrays are empty: a value with targeting rules is read through the v2 value route. Divergence: ConfigCat's JSON Patch variant of this route (update-setting-value) is not served.
      */
     get: operations["getSettingValue"];
     /**
      * Set a per-environment value override for a setting
      * @description Sets the setting's value in one environment and makes it live there: no publish call is needed, and no other unpublished change ships with it. The response is 200 only once the value is in the environment's edge storage, where it is visible at once; other locations see it within 60 seconds (Workers KV propagation). A 503 means the value is saved but not live yet: retry the same request after Retry-After. A management token also needs config:publish.
+     *     A full replace, as ConfigCat's replace-setting-value: only `value` is required, and a field that is not listed is reset, so on a Config V1 config `{"value": true}` deletes the rules and percentage items. On a Config V1 config (`evaluationVersion: v1`), `rolloutRules` and `rolloutPercentageItems` take ConfigCat's Config V1 targeting: a targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` (a segment of the setting's own product) and `segmentComparator`; the other kind's members are absent or null. Rules are evaluated in order, then the percentage items by the user's Identifier, then the value. They are stored as the Config V2 formula and served to SDKs through `config_v6.json` only. Comparison values are normalized on the way in: list items are trimmed and empty items dropped, `contains` and `doesNotContain` keep the whole value, a version is trimmed, and a number takes a decimal comma as a point; the response and later reads return the normalized text, and sending it again changes nothing. On a Config V2 config, non-empty `rolloutRules` or `rolloutPercentageItems` are refused (400, the message names the v2 value route); a write with neither is served. `settingType` is checked against the setting only when present. Divergences: ConfigCat's JSON Patch variant of this route (update-setting-value) is not served, and this route answers 413, which ConfigCat's does not declare. Rules over the organization's plan are refused as on the v2 value route, and nothing is written.
      */
     put: operations["setSettingValue"];
     post?: never;
@@ -3500,17 +3501,61 @@ export interface components {
       /** @enum {string} */
       message: "The value is saved but is not live yet. Retry the same request to make it live.";
     };
-    /** @description Per-environment setting value envelope. Matches ConfigCat's shape: `value` carries the override; `rolloutRules` and `rolloutPercentageItems` MUST be present but empty in phase 1 (segments / targeting are not yet supported); `settingType` is the value's type discriminator. Confeature persists only `value` and `settingType` for now. */
+    /** @description Per-environment setting value envelope, ConfigCat's shape: `value`, the Config V1 `rolloutRules` and `rolloutPercentageItems` (empty on a Config V2 config, whose targeting is read through the v2 value route), and `settingType`, the value's type discriminator. */
     SettingValue: {
       /** @description The per-environment value. Its JSON type MUST respect the setting's `settingType` — a boolean for `boolean`, a string for `string`, an integer for `int`, any finite number for `double`. Aligned with ConfigCat's `SettingValueType` (boolean | number | string). */
       value: boolean | string | number;
-      /** @description Reserved for targeting rules. MUST be an empty array in phase 1; non-empty values return 400 (segments / targeting are not yet supported). */
-      rolloutRules: Record<string, never>[];
-      /** @description Reserved for percentage rollouts. MUST be an empty array in phase 1; non-empty values return 400 (segments / targeting are not yet supported). */
-      rolloutPercentageItems: Record<string, never>[];
+      /** @description The Config V1 targeting rules, in evaluation order, each comparison value as it was stored (normalized). Empty on a Config V2 config. */
+      rolloutRules: components["schemas"]["RolloutRuleModel"][];
+      /** @description The Config V1 percentage items, evaluated by the user's Identifier after every rule misses. Empty on a Config V2 config. */
+      rolloutPercentageItems: components["schemas"]["RolloutPercentageItemModel"][];
       settingType: components["schemas"]["SettingType"];
       /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
       reason?: string;
+    };
+    /** @description The v1 value PUT body, ConfigCat's `UpdateSettingValueModel`: a full replace, so an omitted `rolloutRules` or `rolloutPercentageItems` resets them. Rules and percentage items are accepted on Config V1 configs only. */
+    UpdateSettingValueModel: {
+      /** @description The per-environment value. Its JSON type MUST respect the setting's type — a boolean for `boolean`, a string for `string`, an integer for `int`, any finite number for `double`. */
+      value: boolean | string | number;
+      /** @description The Config V1 targeting rules, in evaluation order. Null or absent means none. Accepted on a Config V1 config only. */
+      rolloutRules?: components["schemas"]["UpdateRolloutRuleModel"][] | null;
+      /** @description The Config V1 percentage items, which sum to 100 (exactly two for a boolean setting). Null or absent means none. Accepted on a Config V1 config only. */
+      rolloutPercentageItems?: components["schemas"]["UpdateRolloutPercentageItemModel"][] | null;
+      /** @description A Confeature addition: when present it MUST be the setting's type (400 otherwise). A ConfigCat client omits it. */
+      settingType?: components["schemas"]["SettingType"];
+      /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
+      reason?: string;
+    };
+    /** @description A Config V1 targeting rule, ConfigCat's `RolloutRuleModel`: all six members are present, and the other kind's members are null. A targeting rule carries `comparisonAttribute`, `comparator` and `comparisonValue`; a segment rule carries `segmentComparator` and `segmentId`. */
+    RolloutRuleModel: {
+      comparisonAttribute: string | null;
+      comparator: components["schemas"]["RolloutRuleComparator"] | null;
+      /** @description The comparison value as stored: list items joined by `,`, the whole value for `contains` and `doesNotContain`, a version, or a number. */
+      comparisonValue: string | null;
+      value: boolean | string | number;
+      segmentComparator: components["schemas"]["SegmentComparator"] | null;
+      /** Format: uuid */
+      segmentId: string | null;
+    };
+    /** @description A Config V1 targeting rule in a v1 value PUT. A targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` and `segmentComparator`; the other kind's members are absent or null. A rule that sets both kinds, or neither, is refused (400). `value` is required at runtime (400 otherwise). */
+    UpdateRolloutRuleModel: {
+      comparisonAttribute?: string | null;
+      comparator?: components["schemas"]["RolloutRuleComparator"] | null;
+      comparisonValue?: string | null;
+      value?: boolean | string | number;
+      segmentComparator?: components["schemas"]["SegmentComparator"] | null;
+      /** Format: uuid */
+      segmentId?: string | null;
+    };
+    /** @description A Config V1 percentage item, ConfigCat's `RolloutPercentageItemModel`. */
+    RolloutPercentageItemModel: {
+      percentage: number;
+      value: boolean | string | number;
+    };
+    /** @description A Config V1 percentage item in a v1 value PUT. `percentage` and `value` are required at runtime (400 otherwise). */
+    UpdateRolloutPercentageItemModel: {
+      percentage?: number;
+      value?: boolean | string | number;
     };
     PublishResponse: {
       /** Format: uuid */
@@ -6473,7 +6518,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingValue"];
         };
       };
-      /** @description Environment and setting do not share a product, or the value has targeting rules, which this envelope cannot carry: the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`). */
+      /** @description Environment and setting do not share a product; or, on a Config V2 config, the value has targeting rules, which this envelope cannot carry: the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`); or, on a Config V1 config, the value's targeting cannot be expressed as Config V1 rules. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6529,11 +6574,11 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["SettingValue"];
+        "application/json": components["schemas"]["UpdateSettingValueModel"];
       };
     };
     responses: {
-      /** @description Setting value override set. */
+      /** @description Setting value set. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -6542,7 +6587,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingValue"];
         };
       };
-      /** @description Invalid request body, or env and setting do not share a product, or rolloutRules/rolloutPercentageItems is non-empty (v1 rollout rules are #890), or the value has v2 targeting rules, which this envelope would wipe: nothing is written, and the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`). Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description Invalid request body; env and setting do not share a product; `settingType` differs from the setting's; on a Config V1 config, an invalid rule or percentage item (an unknown comparator, both or neither rule kind, a comparison value that is not a number or a version, a segment that is not one of the product's, percentage items that do not sum to 100, a value of the wrong type, more rules than maxTargetingRuleCount): the message names the field, as `/rolloutRules/<index>/...` or `/rolloutPercentageItems/...`, never its value; on a Config V2 config, Config V1 rules or percentage items, or a value that has targeting rules, which this envelope would wipe: the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`); on a Config V1 config, a value whose stored targeting cannot be expressed as Config V1 rules, which this envelope would wipe; or a change note (reason) is required for this change. Nothing is written. Non-empty percentage items are stored as one final rule, so they count as one more rule toward maxTargetingRuleCount and the organization's plan limits, as the v2 value route counts the same stored formula. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6572,6 +6617,15 @@ export interface operations {
       };
       /** @description Setting or environment not found. */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description `payload_too_large`: the request body is larger than 1 MiB. */
+      413: {
         headers: {
           [name: string]: unknown;
         };
