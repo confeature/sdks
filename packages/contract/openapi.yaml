@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.19.0
+  version: 0.20.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -19,9 +19,10 @@ info:
          This carries over to per-environment value endpoints, which use
          (configId, key) rather than ConfigCat's numeric settingId. The v2
          value routes (#880) use ConfigCat's numeric settingId, as ConfigCat.
-      2. An explicit POST /v1/configs/{configId}/publish endpoint exists
-         until value writes auto-materialise to KV. Setting-value writes do
-         NOT auto-publish in this version.
+      2. POST /v1/configs/{configId}/publish is kept, deprecated, so existing
+         callers keep working. Setting-value, flag-create and flag-delete
+         writes go live on their own: the endpoint copies nothing and only
+         re-projects the snapshots the config already has.
 
     Confeature retains audit entries for 35 rolling days. This uniform window
     and a 64 MiB logical audit quota per organization are Confeature-specific.
@@ -5214,20 +5215,24 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
   /v1/configs/{configId}/publish:
-    # Divergence #2 from ConfigCat: ConfigCat auto-materialises configs to
-    # its CDN on every setting-value write, so no explicit publish endpoint
-    # exists. Confeature keeps an explicit publish endpoint until setting-value
-    # writes project automatically.
+    # Divergence #2 from ConfigCat: ConfigCat has no publish endpoint, because
+    # every setting-value write goes live on its own. Confeature's writes do
+    # too since epic #816; this endpoint is kept, deprecated, so existing
+    # callers keep working. It copies nothing and creates no snapshot.
+    # Deleting it would be a breaking change.
     post:
       operationId: publishConfig
-      summary: Project current setting state to KV for every active SDK key
+      deprecated: true
+      summary: Record a publication and re-project the config (deprecated, value writes go live on their own)
       description: >
-        Publishes the config: each environment's current (draft) setting
-        values become that environment's published snapshot, and the snapshot
-        is then projected to the served payload of every active SDK key in the
-        environment. A key whose served payload already matches the snapshot
-        (same ETag) is left untouched, so republishing an unchanged config
-        rewrites nothing.
+        Deprecated: setting-value, flag-create and flag-delete writes go live
+        on their own, so nothing is left to publish. Kept, with the same
+        request and response, so existing callers keep working. It copies
+        nothing and creates no snapshot: it records a publication, restamps
+        each environment snapshot the config already has, and projects it to
+        the served payload of every active SDK key in that environment. A key
+        whose served payload already matches (same ETag) is not rewritten, so
+        calling it on an unchanged config rewrites nothing.
       tags: [Publish]
       security:
         - bearerAuth: []
@@ -5248,7 +5253,7 @@ paths:
               $ref: "#/components/schemas/ChangeNoteRequest"
       responses:
         "200":
-          description: Config state projected to KV.
+          description: The config's existing snapshots projected to KV.
           content:
             application/json:
               schema:
@@ -5288,9 +5293,9 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           description: >
-            For publication_outcome_unknown the snapshot committed but its
+            For publication_outcome_unknown the publication committed but its
             projection could not be confirmed. Keep the operation reference.
-            Do not automatically republish, as the drafts may have changed.
+            A repeat call is safe: it only re-projects.
           content:
             application/json:
               schema:
@@ -7142,10 +7147,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "200":
           description: >
-            Rolled back — the suspect flag's draft value restored and the event
-            marked rolled_back. The served value is restored (and re-published
-            for this environment only) when SDKs are still served the suspect
-            change; `servedValueChanged` reports whether it was.
+            Rolled back: the suspect flag's prior value is restored in this
+            environment, its targeting rules kept, and the event is marked
+            rolled_back. The restored value is written to the environment's
+            published snapshot and goes live for its SDK keys; if that
+            projection is not confirmed, it is retried in the background.
+            `servedValueChanged` is always true.
           content:
             application/json:
               schema:
@@ -7179,14 +7186,17 @@ paths:
           description: >
             Rollback not available: the suspect is not a flag-value change, the
             same write also changed the flag's targeting rules (revert it
-            through the v2 value API), or the value to restore is outside the
-            setting's domain.
+            through the v2 value API), the value to restore is outside the
+            setting's domain, or the suspect is a change Confeature made when it
+            resolved unpublished changes (set the flag's value directly).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: Event not found / cross-org.
+          description: >
+            Event not found / cross-org, or the suspect change's flag or
+            environment no longer exists.
           content:
             application/json:
               schema:
@@ -12712,7 +12722,7 @@ components:
           format: int64
         rollbackable:
           type: boolean
-          description: true only for flag-value changes.
+          description: true only for flag-value changes a rollback can restore; false for a change Confeature made when it resolved unpublished changes.
     GuardianEvent:
       type: object
       additionalProperties: false
@@ -12785,10 +12795,9 @@ components:
         servedValueChanged:
           type: boolean
           description: >
-            true when the value SDKs are served was restored. false when the
-            rollback changed the draft value only — the suspect change was
-            never served, a later publish superseded it, or the environment's
-            published snapshot could not be read.
+            Always true: a rollback writes the restored value to the
+            environment's published snapshot, from which it goes live. Kept for
+            compatibility with clients that read it.
     GuardianValueChanged:
       type: object
       description: >

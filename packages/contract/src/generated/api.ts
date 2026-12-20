@@ -1278,8 +1278,9 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Project current setting state to KV for every active SDK key
-     * @description Publishes the config: each environment's current (draft) setting values become that environment's published snapshot, and the snapshot is then projected to the served payload of every active SDK key in the environment. A key whose served payload already matches the snapshot (same ETag) is left untouched, so republishing an unchanged config rewrites nothing.
+     * Record a publication and re-project the config (deprecated, value writes go live on their own)
+     * @deprecated
+     * @description Deprecated: setting-value, flag-create and flag-delete writes go live on their own, so nothing is left to publish. Kept, with the same request and response, so existing callers keep working. It copies nothing and creates no snapshot: it records a publication, restamps each environment snapshot the config already has, and projects it to the served payload of every active SDK key in that environment. A key whose served payload already matches (same ETag) is not rewritten, so calling it on an unchanged config rewrites nothing.
      */
     post: operations["publishConfig"];
     delete?: never;
@@ -3998,7 +3999,7 @@ export interface components {
       changedBy?: string | null;
       /** Format: int64 */
       changedAt?: number;
-      /** @description true only for flag-value changes. */
+      /** @description true only for flag-value changes a rollback can restore; false for a change Confeature made when it resolved unpublished changes. */
       rollbackable?: boolean;
     };
     GuardianEvent: {
@@ -4029,7 +4030,7 @@ export interface components {
       signalCount: number;
       suspect?: components["schemas"]["GuardianChangeSummary"] | null;
       candidates: components["schemas"]["GuardianChangeSummary"][];
-      /** @description true when the value SDKs are served was restored. false when the rollback changed the draft value only — the suspect change was never served, a later publish superseded it, or the environment's published snapshot could not be read. */
+      /** @description Always true: a rollback writes the restored value to the environment's published snapshot, from which it goes live. Kept for compatibility with clients that read it. */
       servedValueChanged: boolean;
     };
     /** @description 409 body of a rollback — the flag's current value no longer equals the suspect change's new value, so a rollback would overwrite a newer change. Retry with `force: true` to override. */
@@ -9117,7 +9118,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Config state projected to KV. */
+      /** @description The config's existing snapshots projected to KV. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -9164,7 +9165,7 @@ export interface operations {
         };
       };
       429: components["responses"]["RateLimited"];
-      /** @description For publication_outcome_unknown the snapshot committed but its projection could not be confirmed. Keep the operation reference. Do not automatically republish, as the drafts may have changed. */
+      /** @description For publication_outcome_unknown the publication committed but its projection could not be confirmed. Keep the operation reference. A repeat call is safe: it only re-projects. */
       500: {
         headers: {
           [name: string]: unknown;
@@ -10627,7 +10628,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Rolled back — the suspect flag's draft value restored and the event marked rolled_back. The served value is restored (and re-published for this environment only) when SDKs are still served the suspect change; `servedValueChanged` reports whether it was. */
+      /** @description Rolled back: the suspect flag's prior value is restored in this environment, its targeting rules kept, and the event is marked rolled_back. The restored value is written to the environment's published snapshot and goes live for its SDK keys; if that projection is not confirmed, it is retried in the background. `servedValueChanged` is always true. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -10664,7 +10665,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description Event not found / cross-org. */
+      /** @description Event not found / cross-org, or the suspect change's flag or environment no longer exists. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -10682,7 +10683,7 @@ export interface operations {
           "application/json": components["schemas"]["GuardianValueChanged"];
         };
       };
-      /** @description Rollback not available: the suspect is not a flag-value change, the same write also changed the flag's targeting rules (revert it through the v2 value API), or the value to restore is outside the setting's domain. */
+      /** @description Rollback not available: the suspect is not a flag-value change, the same write also changed the flag's targeting rules (revert it through the v2 value API), the value to restore is outside the setting's domain, or the suspect is a change Confeature made when it resolved unpublished changes (set the flag's value directly). */
       422: {
         headers: {
           [name: string]: unknown;
