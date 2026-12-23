@@ -1992,13 +1992,13 @@ export interface paths {
     };
     /**
      * List the session user's own Public API credentials (cookie-session authed).
-     * @description Owner-scoped list of the signed-in user's Public API credentials, the username / password pairs accepted as HTTP Basic (`basicAuth`) on the management API. Newest first, revoked ones included. NEVER returns the password or its hash. ConfigCat manages these credentials on its dashboard only and has no API for them; this route follows Confeature's own `/v1/cli/tokens` pattern.
+     * @description Owner-scoped list of the signed-in user's Public API credentials, the username / password pairs accepted as HTTP Basic (`basicAuth`) on the management API. Newest first, revoked and expired ones included. NEVER returns the password or its hash. ConfigCat manages these credentials on its dashboard only and has no API for them; this route follows Confeature's own `/v1/cli/tokens` pattern.
      */
     get: operations["listPublicApiCredentials"];
     put?: never;
     /**
      * Create a Public API credential for the session user (cookie-session authed).
-     * @description Mints a username / password pair bound to the signed-in user. The credential acts as its owner: org-scoped to the owner's current membership and role on every request, never more. The `password` is in this response ONLY (`Cache-Control: no-store`) and is stored hashed; it cannot be read again. Cookie-session only, so no credential can mint another. A user holds at most 10 live credentials: the 11th answers `409 credential_limit` until one is revoked. Credentials do not expire; revocation is the control.
+     * @description Mints a username / password pair bound to the signed-in user. The credential acts as its owner: org-scoped to the owner's current membership and role on every request, never more. The `password` is in this response ONLY (`Cache-Control: no-store`) and is stored hashed; it cannot be read again. Cookie-session only, so no credential can mint another. A user holds at most 10 live credentials (neither revoked nor expired): the 11th answers `409 credential_limit` until one is revoked or expires. A credential never expires unless `expiresAt` is sent.
      */
     post: operations["createPublicApiCredential"];
     delete?: never;
@@ -4180,6 +4180,8 @@ export interface components {
     CreatePublicApiCredentialRequest: {
       /** @description A name the owner recognises the credential by (e.g. "Kill switch"). */
       label: string;
+      /** @description When the credential stops working, in Unix milliseconds. It must be later than now and at most 366 days ahead. Leave it out for a credential that never expires. It cannot be changed later. A Confeature extension: ConfigCat has no API for these credentials. */
+      expiresAt?: number;
     };
     /** @description A freshly minted Public API credential. The only body that ever carries the password. */
     PublicApiCredentialCreated: {
@@ -4191,6 +4193,8 @@ export interface components {
       label: string;
       /** @description Unix milliseconds. */
       createdAt: number;
+      /** @description When the credential stops working, in Unix milliseconds. Absent when the credential has no expiry. A Confeature extension. */
+      expiresAt?: number;
     };
     /** @description One Public API credential in the owner's list. NEVER carries the password or its hash. */
     PublicApiCredentialSummary: {
@@ -4203,6 +4207,8 @@ export interface components {
       lastUsedAt: number | null;
       /** @description Unix milliseconds; set once the credential is revoked. */
       revokedAt: number | null;
+      /** @description When the credential stops working, in Unix milliseconds. Absent when the credential has no expiry. A Confeature extension. */
+      expiresAt?: number;
     };
     /** @description The session user's own Public API credentials, newest first. */
     PublicApiCredentialList: {
@@ -11221,7 +11227,7 @@ export interface operations {
           "application/json": components["schemas"]["PublicApiCredentialCreated"];
         };
       };
-      /** @description The label is missing, empty or longer than 100 characters. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description The label is missing, empty or longer than 100 characters, or `expiresAt` is not a positive integer. Also `expiry_in_past` when `expiresAt` is now or earlier, and `expiry_too_far` when it is more than 366 days ahead. No credential is created. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
       400: {
         headers: {
           [name: string]: unknown;

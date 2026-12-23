@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.20.0
+  version: 0.21.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -7652,9 +7652,9 @@ paths:
       description: >
         Owner-scoped list of the signed-in user's Public API credentials, the
         username / password pairs accepted as HTTP Basic (`basicAuth`) on the
-        management API. Newest first, revoked ones included. NEVER returns the
-        password or its hash. ConfigCat manages these credentials on its
-        dashboard only and has no API for them; this route follows
+        management API. Newest first, revoked and expired ones included. NEVER
+        returns the password or its hash. ConfigCat manages these credentials
+        on its dashboard only and has no API for them; this route follows
         Confeature's own `/v1/cli/tokens` pattern.
       tags: [Public API Credentials]
       security:
@@ -7681,9 +7681,9 @@ paths:
         membership and role on every request, never more. The `password` is in
         this response ONLY (`Cache-Control: no-store`) and is stored hashed; it
         cannot be read again. Cookie-session only, so no credential can mint
-        another. A user holds at most 10 live credentials: the 11th answers
-        `409 credential_limit` until one is revoked. Credentials do not expire;
-        revocation is the control.
+        another. A user holds at most 10 live credentials (neither revoked nor
+        expired): the 11th answers `409 credential_limit` until one is revoked
+        or expires. A credential never expires unless `expiresAt` is sent.
       tags: [Public API Credentials]
       security:
         - cookieAuth: []
@@ -7709,7 +7709,9 @@ paths:
                 $ref: "#/components/schemas/PublicApiCredentialCreated"
         "400":
           description: >
-            The label is missing, empty or longer than 100 characters. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            The label is missing, empty or longer than 100 characters, or `expiresAt` is not a positive integer.
+            Also `expiry_in_past` when `expiresAt` is now or earlier, and `expiry_too_far` when it is more than 366 days ahead. No credential is created.
+            Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
           content:
             application/json:
               schema:
@@ -7784,9 +7786,9 @@ components:
         `403` to it and need the owner's session. Mint, list and revoke
         credentials on the dashboard's account security page
         (`/account/security`, the `Public API Credentials` operations). Every
-        failure (wrong password, unknown username, revoked credential, removed
-        owner, malformed header) is the same `401 invalid_credentials` with a
-        `WWW-Authenticate: Basic` challenge; too many failures answer
+        failure (wrong password, unknown username, revoked credential, expired
+        credential, removed owner, malformed header) is the same
+        `401 invalid_credentials` with a `WWW-Authenticate: Basic` challenge; too many failures answer
         `429 too_many_attempts` (see `TooManyAttempts`).
     bearerAuth:
       type: http
@@ -13089,6 +13091,14 @@ components:
           minLength: 1
           maxLength: 100
           description: A name the owner recognises the credential by (e.g. "Kill switch").
+        expiresAt:
+          type: integer
+          minimum: 1
+          description: >
+            When the credential stops working, in Unix milliseconds. It must be
+            later than now and at most 366 days ahead. Leave it out for a
+            credential that never expires. It cannot be changed later. A
+            Confeature extension: ConfigCat has no API for these credentials.
       description: Request body for POST /v1/public-api-credentials.
     PublicApiCredentialCreated:
       type: object
@@ -13112,6 +13122,11 @@ components:
         createdAt:
           type: integer
           description: Unix milliseconds.
+        expiresAt:
+          type: integer
+          description: >
+            When the credential stops working, in Unix milliseconds. Absent when
+            the credential has no expiry. A Confeature extension.
       description: >
         A freshly minted Public API credential. The only body that ever carries
         the password.
@@ -13137,6 +13152,11 @@ components:
           type: integer
           nullable: true
           description: Unix milliseconds; set once the credential is revoked.
+        expiresAt:
+          type: integer
+          description: >
+            When the credential stops working, in Unix milliseconds. Absent when
+            the credential has no expiry. A Confeature extension.
       description: >
         One Public API credential in the owner's list. NEVER carries the
         password or its hash.
