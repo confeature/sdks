@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.21.0
+  version: 0.22.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -35,6 +35,30 @@ info:
     credential it presents, except GET /v1/auth/me, POST /v1/auth/verify-email,
     POST /v1/auth/verify-email/resend, POST /v1/auth/logout and
     GET / POST /v1/me/deletion.
+
+    A member limited to a permission group (see the `Permission Groups` tag)
+    may call only the operations below, whatever credential it presents. Any
+    other operation that needs a signed-in member or a token answers 403
+    `insufficient_permission` (schema `InsufficientPermission`). ConfigCat's
+    API has no such code.
+      1. Its own account: GET /v1/auth/me, GET /v1/me, GET /v1/organizations,
+         POST /v1/auth/logout, GET / POST /v1/me/deletion,
+         POST /v1/auth/sso/{provider}/start, every operation under
+         /v1/auth/two-factor, GET / POST /v1/public-api-credentials and
+         DELETE /v1/public-api-credentials/{id}.
+      2. Reading the products its groups belong to: GET /v1/products,
+         GET /v1/products/{productId}, its environments and configs lists,
+         GET /v1/configs/{configId}, its settings list and
+         GET /v1/configs/{configId}/settings/{key}.
+      3. In an environment the group gives `readOnly` or `full`:
+         GET /v1/environments/{environmentId}, and reading setting values, v1
+         and v2.
+      4. In an environment the group gives `full`: writing setting values, v1
+         and v2. With `readOnly`, a write answers the same 403.
+
+    The products and environments lists leave out what the group does not
+    grant. An id in the path that the group does not grant answers the same
+    404 `not_found` as an unknown id.
   contact:
     name: MakerLabs
     url: https://confeature.io
@@ -663,7 +687,9 @@ paths:
         transaction that inserts the user, making the link single-use.
         When the token is valid and its address already has an account,
         the answer is 409 `account_exists`: that person signs in and
-        accepts with `POST /v1/me/invitations/{invitationId}/accept`.
+        accepts with `POST /v1/me/invitations/{invitationId}/accept`,
+        unless the invitation is into a permission group, which only an
+        address with no Confeature account can join.
         Expired, consumed, revoked, unknown and malformed tokens, and a
         token whose inviter no longer stands behind it, all return the
         SAME 410 generic body — no token-existence enumeration.
@@ -694,7 +720,8 @@ paths:
           description: >
             `account_exists` — the token is valid and its address already has
             an account. Nothing is written. Sign in with that account and
-            accept the invitation by id. Only the holder of a valid token can
+            accept the invitation by id (an invitation into a permission group
+            cannot be accepted that way). Only the holder of a valid token can
             see this answer.
           content:
             application/json:
@@ -1457,10 +1484,15 @@ paths:
       description: >
         Invite one or more members in a single call — ConfigCat's
         `InviteMembersRequest` (`emails[]` + `permissionGroupId`) and its
-        `204 No Content` answer. `permissionGroupId` is a v1 placeholder:
-        Confeature has no permission-groups feature yet, so the only
-        accepted value is `0` (the same rule as
-        `InvitationModel.permissionGroupId`) — a non-zero value is a 400.
+        `204 No Content` answer. With a `permissionGroupId`, whoever accepts
+        is limited to that permission group from their first request. With
+        `0`, or without the field, they reach the whole Organization. A
+        limited account belongs to one Organization only, so only an address
+        with no Confeature account can join a group: someone who has an
+        account is invited alike, but cannot accept.
+        An invitation without a group never replaces an unused one into a
+        group, expired ones included: the request is a 400
+        `pending_group_invitation` until that invitation is deleted.
         Addresses are lower-cased and deduplicated; addresses that are
         already members of the Organization are left out. Every other
         address gets an invitation and an email holding a single-use link
@@ -1468,15 +1500,15 @@ paths:
         invitation, and only the new link works. The invitation token is
         never returned to the caller. The answer does not depend on
         whether an address has a Confeature account: someone who has one
-        signs in and accepts. Only the seats the batch adds count against
-        the plan's limit, so re-inviting a pending address at the limit is
-        accepted. A failed send is not reported to the caller: if someone
+        signs in and accepts an invitation without a group. Only the seats
+        the batch adds count against the plan's limit, so re-inviting a
+        pending address at the limit is accepted. A failed send is not reported to the caller: if someone
         does not receive the email, invite them again.
         Inviting needs the `member:write` scope: a user's own credential
         carries every scope, so only a management token minted without it is
         refused. Any member of an Organization may invite into it, whatever
-        their role, except in the founder Organization, the one that runs the
-        Confeature service itself, where only a platform operator may (see the
+        their role, unless a permission group limits them, and except in the
+        founder Organization, the one that runs the Confeature service itself, where only a platform operator may (see the
         `403`).
       tags: [Auth]
       security:
@@ -1497,8 +1529,15 @@ paths:
         "400":
           description: >
             Malformed request — an empty or omitted `emails` array, a
-            malformed address inside the batch, or a non-zero
-            `permissionGroupId`. No invitation row is minted.
+            malformed address inside the batch, or a `permissionGroupId` that
+            is not `0` or a permission group of the Organization. A group that
+            does not exist and one of another Organization get the same body.
+            Also `pending_group_invitation` when `permissionGroupId` is `0` or
+            absent and one of the addresses has an unused invitation into a
+            permission group, expired or not. Delete that invitation first.
+            Also `bad_request` for a field this model does not have: a misspelt
+            `permissionGroupId` is refused, never read as no group.
+            In every case no invitation is created and no email is sent.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
           content:
             application/json:
@@ -4692,9 +4731,10 @@ paths:
         The predefined variations of a Feature Flag or Setting, in their
         order, with their usages in the Environments, as ConfigCat's
         `PredefinedVariationsWithUsagesModel`. `environments` lists every
-        Environment of the setting's product; Confeature has no
-        environment-specific Feature Management permission, so each has
-        `accessType: full`.
+        Environment of the setting's product, each with
+        `accessType: full`: a member limited to a permission group may not
+        call this operation, and nothing limits any other caller per
+        Environment.
 
 
         Confeature divergences: `usages` is always empty and
@@ -5765,7 +5805,9 @@ paths:
         for an invitation to that address already accepted while the user
         is still a member of its Organization. Every other case, a malformed
         id or an invitation for another address included, is the same 404.
-        Accepting stays possible only while pending. Cookie session only: any
+        Accepting stays possible only while pending, and never for an
+        invitation into a permission group, which only an address with no
+        Confeature account can join. Cookie session only: any
         other credential is answered 401. An account whose address is not
         verified is refused 403 `email_unverified`.
       tags: [Me]
@@ -5813,7 +5855,9 @@ paths:
         `invite_accepted` security event, and moves the session to that
         Organization, in one commit. The same refusals as
         `getOwnInvitation`, each the same 404; an invitation accepted
-        concurrently is 404 too. Cookie session only; the request spends
+        concurrently is 404 too, and so is an invitation into a permission
+        group, which only an address with no Confeature account can join.
+        Cookie session only; the request spends
         the Organization's write budget, and is refused cross-origin.
         No request body.
       tags: [Me]
@@ -5957,18 +6001,18 @@ paths:
         `get-product-members`, in this contract's camelCase operationId
         convention. The response is a bare array of `MemberModel`.
 
-        Under Confeature's access model today the list is the Product's
-        Organization roster: there is no per-product ACL, so every Member of
-        the Organization that owns the Product (admins and non-admins alike)
-        reaches the Product and is listed, in the order they joined the
-        Organization. A Member's `productId` is the requested one.
-        `permissionGroupId` is always `0` until per-product permission groups
-        ship (epic #820).
+        The list holds every Member of the Organization that owns the Product
+        whom no permission group limits, admins included, with
+        `permissionGroupId` `0`: they reach every Product. A Member limited to
+        permission groups is listed only on a Product they have a group on,
+        with that group's identifier. The order is the one they joined the
+        Organization in. A Member's `productId` is the requested one.
 
         The caller needs the same access as to
         `GET /v1/organizations/{organizationId}/members` for the Product's
         Organization: any authenticated credential acting in it (the
-        membership reads take no scope), or a management token. A credential
+        membership reads take no scope) whose member no permission group
+        limits, or a management token. A credential
         acting in another Organization, and a Product that does not exist,
         both get the generic 404 envelope, byte-identical. NO 403 (existence
         enumeration mitigation), and no address is returned to a caller who
@@ -6124,6 +6168,361 @@ paths:
             Organization not found, the caller does not act in it, OR the user
             is not one of its Members. Generic envelope — no enumeration of
             which case triggered the 404.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+  /v1/products/{productId}/permissions:
+    # ConfigCat's "Permission Groups" routes, copied 1:1: paths, methods, tag,
+    # success statuses and models. The operationIds are ConfigCat's
+    # `get-permission-groups`, `create-permission-group`,
+    # `get-permission-group`, `update-permission-group` and
+    # `delete-permission-group` in the contract's camelCase convention.
+    # ConfigCat declares no 401 or 403; they are declared here as on every
+    # sibling.
+    parameters:
+      - in: path
+        name: productId
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: The identifier of the Product.
+    get:
+      operationId: getPermissionGroups
+      summary: List Permission Groups
+      description: >
+        Returns the Product's Permission Groups, oldest first. Aligned with
+        ConfigCat's get-permission-groups. The caller is an admin of the
+        Organization it acts in, which owns the Product, with any credential
+        type, or a management token with the `member:write` scope.
+      tags: [Permission Groups]
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The Product's Permission Groups, possibly none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PermissionGroupModel"
+        "400":
+          description: >
+            The product id is not a UUID.
+            `permission_group_limit`: groups times Environments is over 5,000.
+            Each group can still be read, updated and deleted by its id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: No valid credential presented.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+        "403":
+          description: >
+            `insufficient_scope`: the management token lacks `member:write`.
+            `forbidden`: the caller is not an admin of the Organization it acts
+            in. ConfigCat's swagger lists no `403`; Confeature adds it because only
+            the caller lacks the right.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            Product not found, or it belongs to an Organization the caller does not
+            act in: the same body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+    post:
+      operationId: createPermissionGroup
+      summary: Create Permission Group
+      description: >
+        Creates a Permission Group in the Product. Aligned with ConfigCat's
+        create-permission-group. What the request leaves out grants nothing:
+        `accessType` is then `custom`, and every Environment that is not
+        listed, or is created later, has `none`. Two groups of a Product may
+        share a name. Recorded in the audit log as `permissionGroupCreated`.
+        The caller is an admin of the Organization it acts in, which owns the
+        Product, with any credential type, or a management token with the
+        `member:write` scope.
+      tags: [Permission Groups]
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePermissionGroupRequest"
+      responses:
+        "201":
+          description: The Permission Group was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionGroupModel"
+        "400":
+          description: >
+            `bad_request`: a field outside its bounds, a field this model does not
+            have, or an `environmentId` that is missing, given twice in one list, or
+            not an Environment of the group's Product. An unknown Environment and one
+            of another Product or Organization get the same body.
+            `unsupported_permission`: a right set to true, or an approval permission
+            other than `cannotApprove` (see the request model). Nothing is written.
+            `permission_group_limit`: the Product already holds 100 Permission
+            Groups, or, with more than 50 Environments, as many as keep groups times
+            Environments within 5,000. Nothing is written.
+            Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: No valid credential presented.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+        "403":
+          description: >
+            `insufficient_scope`: the management token lacks `member:write`.
+            `forbidden`: the caller is not an admin of the Organization it acts
+            in. ConfigCat's swagger lists no `403`; Confeature adds it because only
+            the caller lacks the right.
+            Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            Product not found, or it belongs to an Organization the caller does not
+            act in: the same body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /v1/permissions/{permissionGroupId}:
+    parameters:
+      - in: path
+        name: permissionGroupId
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        description: >
+          The identifier of the Permission Group. Confeature bounds it to the
+          integers a JSON client reads exactly.
+    get:
+      operationId: getPermissionGroup
+      summary: Get Permission Group
+      description: >
+        Returns a Permission Group. Aligned with ConfigCat's
+        get-permission-group. The caller is an admin of the Organization it
+        acts in, which owns the group's Product, with any credential type, or
+        a management token with the `member:write` scope.
+      tags: [Permission Groups]
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The Permission Group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionGroupModel"
+        "400":
+          description: >
+            The permission group id is not a positive integer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: No valid credential presented.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+        "403":
+          description: >
+            `insufficient_scope`: the management token lacks `member:write`.
+            `forbidden`: the caller is not an admin of the Organization it acts
+            in. ConfigCat's swagger lists no `403`; Confeature adds it because only
+            the caller lacks the right.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            Permission Group not found, or it belongs to an Organization the caller
+            does not act in: the same body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+    put:
+      operationId: updatePermissionGroup
+      summary: Update Permission Group
+      description: >
+        Updates a Permission Group: a field that is absent or null keeps its
+        value. The new access binds its members on their next request.
+        `environmentAccesses`, when sent, replaces the whole list: an
+        Environment left out gets `none`. Aligned with ConfigCat's
+        update-permission-group. Recorded in the audit log as
+        `permissionGroupChanged`. The caller is an admin of the Organization
+        it acts in, which owns the group's Product, with any credential type,
+        or a management token with the `member:write` scope.
+      tags: [Permission Groups]
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePermissionGroupRequest"
+      responses:
+        "200":
+          description: The Permission Group was updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionGroupModel"
+        "400":
+          description: >
+            `bad_request`: a field outside its bounds, a field this model does not
+            have, or an `environmentId` that is missing, given twice in one list, or
+            not an Environment of the group's Product. An unknown Environment and one
+            of another Product or Organization get the same body.
+            `unsupported_permission`: a right set to true, or an approval permission
+            other than `cannotApprove` (see the request model). Nothing is written.
+            Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: No valid credential presented.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+        "403":
+          description: >
+            `insufficient_scope`: the management token lacks `member:write`.
+            `forbidden`: the caller is not an admin of the Organization it acts
+            in. ConfigCat's swagger lists no `403`; Confeature adds it because only
+            the caller lacks the right.
+            Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            Permission Group not found, or it belongs to an Organization the caller
+            does not act in: the same body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: deletePermissionGroup
+      summary: Delete Permission Group
+      description: >
+        Deletes a Permission Group. Its members stay in the Organization,
+        still limited, and no longer reach the Product. Someone who accepts a
+        pending invitation into it joins limited, and reaches nothing.
+        Aligned with ConfigCat's delete-permission-group. Recorded in the
+        audit log as `permissionGroupDeleted`. It does not count against the
+        Organization's write budget. The caller is an admin of the
+        Organization it acts in, which owns the group's Product, with any
+        credential type, or a management token with the `member:write` scope.
+      tags: [Permission Groups]
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "204":
+          description: The Permission Group was deleted.
+        "400":
+          description: >
+            The permission group id is not a positive integer.
+            Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: No valid credential presented.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+        "403":
+          description: >
+            `insufficient_scope`: the management token lacks `member:write`.
+            `forbidden`: the caller is not an admin of the Organization it acts
+            in. ConfigCat's swagger lists no `403`; Confeature adds it because only
+            the caller lacks the right.
+            Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            Permission Group not found, or it belongs to an Organization the caller
+            does not act in: the same body.
           content:
             application/json:
               schema:
@@ -8425,6 +8824,7 @@ components:
           type: string
     InviteMembersRequest:
       type: object
+      additionalProperties: false
       required: [emails]
       properties:
         emails:
@@ -8449,13 +8849,10 @@ components:
           type: integer
           default: 0
           description: >
-            Identifier of the permission group the invited members join.
-            Confeature v1 has no permission-groups feature — the only
-            accepted value is `0` (a placeholder, the same rule as
-            `InvitationModel.permissionGroupId`); a non-zero value is
-            rejected with 400. Omitting the field defaults it to `0`. A
-            future release that introduces permission groups gives this
-            field real values.
+            Identifier of the Permission Group the invited members join, one
+            of the Organization's. `0`, the default, means no group: they
+            reach the whole Organization. ConfigCat requires a group;
+            Confeature keeps `0` for members no group limits.
       description: >
         Request to invite one or more members in a single call — mirrors
         ConfigCat's `InviteMembersRequest`. Whether an address has an
@@ -8661,6 +9058,21 @@ components:
         POST /v1/auth/verify-email/resend, POST /v1/auth/logout and
         GET / POST /v1/me/deletion. A management token is never refused this
         way.
+    InsufficientPermission:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: ["insufficient_permission"]
+        message:
+          type: string
+      description: >
+        Confeature addition. The 403 a member limited to a permission group
+        gets, with any credential, from an operation it may not call and from
+        a value write in an Environment its group only reads. This document's
+        introduction lists what it may call. A management token, and a member
+        no permission group limits, are never refused this way.
     SsoStartRequest:
       type: object
       properties:
@@ -10418,8 +10830,9 @@ components:
         - none
       description: >
         Represent the environment specific Feature Management permission, as
-        ConfigCat's `EnvironmentAccessType`. Confeature has no
-        environment-specific permission and answers `full`.
+        ConfigCat's `EnvironmentAccessType`. `full`: read and change setting
+        values, their targeting rules included. `readOnly`: read them.
+        `none`: the Environment is answered as one that does not exist.
     CreatePredefinedVariationModel:
       type: object
       additionalProperties: false
@@ -11679,9 +12092,9 @@ components:
         permissionGroupId:
           type: integer
           description: >
-            Identifier of the Permission Group the invited user joins.
-            Always 0 in Confeature v1 — carried for wire parity (no
-            permission-groups feature yet).
+            Identifier of the Permission Group the user was invited to, `0`
+            for an invitation without a group. It stays as sent when the group
+            is deleted.
         createdAt:
           type: string
           format: date-time
@@ -11978,11 +12391,9 @@ components:
       type: object
       description: >
         Describes an Organization Member. ConfigCat parity
-        (organization-member-model.ts). The `permissions` field always
-        returns an empty array in Confeature v1 — per-product ACL is
-        not yet supported. The shape is preserved so ConfigCat
-        customers regenerating clients against the Confeature API don't
-        lose fields.
+        (organization-member-model.ts), except that `permissions` is always
+        empty, for a Member limited to permission groups too. The field is
+        kept so that clients generated from ConfigCat's model still work.
       required: [userId, fullName, email, twoFactorEnabled, permissions]
       properties:
         userId:
@@ -12004,9 +12415,9 @@ components:
           items:
             $ref: "#/components/schemas/OrganizationPermissionModel"
           description: >
-            The permissions of the Member. v1 of Confeature does not
-            implement per-product permissions; this field always returns
-            an empty array.
+            Always an empty array. A Member's Permission Group on a Product is
+            `MemberModel.permissionGroupId`, in
+            GET /v1/products/{productId}/members.
     MemberModel:
       type: object
       description: >
@@ -12030,9 +12441,9 @@ components:
           type: integer
           format: int64
           description: >
-            Identifier of the Member's Permission Group. Always `0` until
-            per-product permission groups ship (epic #820): today every Member
-            of the Product's Organization reaches it, with no group.
+            Identifier of the Member's Permission Group on this Product. `0`
+            for a Member no permission group limits, who reaches every Product
+            of the Organization.
         fullName:
           type: string
           description: >
@@ -12050,12 +12461,515 @@ components:
     OrganizationPermissionModel:
       type: object
       description: >
-        Per-product permission entry (ConfigCat parity placeholder).
-        Confeature v1 returns EMPTY arrays in
-        `OrganizationMemberModel.permissions`. The shape is published so
-        client codegen does not break; field-level fidelity will land
-        when per-product ACL ships.
+        Per-product permission entry of `OrganizationMemberModel.permissions`,
+        which Confeature always answers empty, so no entry is ever sent. The
+        name is kept so that clients generated from ConfigCat's model still
+        work.
       properties: {}
+    AccessType:
+      type: string
+      enum:
+        - readOnly
+        - full
+        - custom
+      description: >
+        Represent the Feature Management permission, as ConfigCat's
+        `AccessType`. `full` and `readOnly` hold in every Environment of the
+        Product, those created later included. `custom` is set per Environment,
+        by `environmentAccesses` and `newEnvironmentAccessType`.
+    ApprovalPermissionType:
+      type: string
+      enum:
+        - cannotApprove
+        - canApproveOthers
+        - canBypassApproval
+        - custom
+      description: >
+        Represents the permission group level change request approval
+        permission, as ConfigCat's `ApprovalPermissionType`. Confeature has no
+        change requests: it accepts and answers `cannotApprove` only.
+    EnvironmentApprovalPermissionType:
+      type: string
+      enum:
+        - cannotApprove
+        - canApproveOthers
+        - canBypassApproval
+      description: >
+        Represents the environment specific change request approval permission,
+        as ConfigCat's `EnvironmentApprovalPermissionType`. Confeature has no
+        change requests: it accepts and answers `cannotApprove` only.
+    PermissionGroupModel:
+      type: object
+      description: >
+        A Permission Group, as ConfigCat's model. Confeature supports the
+        access to setting values only, so every field starting with `can` is
+        false, both approval permission types are `cannotApprove` and
+        `environmentApprovalPermissions` is empty.
+      required:
+        - permissionGroupId
+        - name
+        - canManageMembers
+        - canCreateOrUpdateConfig
+        - canDeleteConfig
+        - canCreateOrUpdateEnvironment
+        - canDeleteEnvironment
+        - canCreateOrUpdateSetting
+        - canTagSetting
+        - canDeleteSetting
+        - canCreateOrUpdateTag
+        - canDeleteTag
+        - canManageWebhook
+        - canUseExportImport
+        - canManageProductPreferences
+        - canManageIntegrations
+        - canViewSdkKey
+        - canRotateSdkKey
+        - canCreateOrUpdateSegments
+        - canDeleteSegments
+        - canViewProductAuditLog
+        - canViewProductStatistics
+        - canDisable2FA
+        - accessType
+        - newEnvironmentAccessType
+        - environmentAccesses
+        - product
+        - approvalPermissionType
+        - newEnvironmentApprovalPermissionType
+        - environmentApprovalPermissions
+      properties:
+        permissionGroupId:
+          type: integer
+          format: int64
+          description: Identifier of the Permission Group.
+        name:
+          type: string
+          description: Name of the Permission Group.
+        canManageMembers:
+          type: boolean
+          description: Group members can manage team members.
+        canCreateOrUpdateConfig:
+          type: boolean
+          description: Group members can create/update Configs.
+        canDeleteConfig:
+          type: boolean
+          description: Group members can delete Configs.
+        canCreateOrUpdateEnvironment:
+          type: boolean
+          description: Group members can create/update Environments.
+        canDeleteEnvironment:
+          type: boolean
+          description: Group members can delete Environments.
+        canCreateOrUpdateSetting:
+          type: boolean
+          description: Group members can create/update Feature Flags and Settings.
+        canTagSetting:
+          type: boolean
+          description: Group members can attach/detach Tags to Feature Flags and Settings.
+        canDeleteSetting:
+          type: boolean
+          description: Group members can delete Feature Flags and Settings.
+        canCreateOrUpdateTag:
+          type: boolean
+          description: Group members can create/update Tags.
+        canDeleteTag:
+          type: boolean
+          description: Group members can delete Tags.
+        canManageWebhook:
+          type: boolean
+          description: Group members can create/update/delete Webhooks.
+        canUseExportImport:
+          type: boolean
+          description: Group members can use the export/import feature.
+        canManageProductPreferences:
+          type: boolean
+          description: Group members can update Product preferences.
+        canManageIntegrations:
+          type: boolean
+          description: Group members can add and configure integrations.
+        canViewSdkKey:
+          type: boolean
+          description: Group members have access to SDK keys.
+        canRotateSdkKey:
+          type: boolean
+          description: Group members can rotate SDK keys.
+        canCreateOrUpdateSegments:
+          type: boolean
+          description: Group members can create/update Segments.
+        canDeleteSegments:
+          type: boolean
+          description: Group members can delete Segments.
+        canViewProductAuditLog:
+          type: boolean
+          description: Group members have access to audit logs.
+        canViewProductStatistics:
+          type: boolean
+          description: Group members have access to product statistics.
+        canDisable2FA:
+          type: boolean
+          description: Group members can disable two-factor authentication for other members.
+        accessType:
+          $ref: "#/components/schemas/AccessType"
+        newEnvironmentAccessType:
+          $ref: "#/components/schemas/EnvironmentAccessType"
+        environmentAccesses:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionGroupEnvironmentAccessModel"
+          description: >
+            Every Environment of the Product, in the Product's order, with the
+            access it has under `custom`. Under `full` and `readOnly` it is
+            still answered, and changes nothing.
+        product:
+          $ref: "#/components/schemas/ProductModel"
+        approvalPermissionType:
+          $ref: "#/components/schemas/ApprovalPermissionType"
+        newEnvironmentApprovalPermissionType:
+          $ref: "#/components/schemas/EnvironmentApprovalPermissionType"
+        environmentApprovalPermissions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionGroupEnvironmentApprovalPermissionModel"
+          description: List of environment specific approval permissions. Always empty.
+    PermissionGroupEnvironmentAccessModel:
+      type: object
+      description: >
+        An Environment and the access a Permission Group gives there, as
+        ConfigCat's model.
+      required:
+        - environmentId
+        - name
+        - color
+        - description
+        - order
+        - reasonRequired
+        - approveRequired
+        - environmentAccessType
+      properties:
+        environmentId:
+          type: string
+          format: uuid
+          description: Identifier of the Environment.
+        name:
+          type: string
+          description: >
+            Name of the Environment: the first 255 characters.
+        color:
+          type: string
+          nullable: true
+          description: >
+            Color of the Environment: the first 255 characters.
+        description:
+          type: string
+          nullable: true
+          description: >
+            Description of the Environment: the first 1,000 characters.
+        order:
+          type: integer
+          format: int32
+          description: The order of the Environment represented on the dashboard.
+        reasonRequired:
+          type: boolean
+          description: >
+            Determines whether a mandatory reason must be given every time the
+            Feature Flags or Settings in the Environment are saved.
+        approveRequired:
+          type: boolean
+          description: >
+            Whether changes need an approval. Always false: Confeature has no
+            approval flow.
+        environmentAccessType:
+          $ref: "#/components/schemas/EnvironmentAccessType"
+    PermissionGroupEnvironmentApprovalPermissionModel:
+      type: object
+      description: >
+        An Environment and the approval permission a Permission Group gives
+        there, as ConfigCat's model. Confeature never sends one.
+      required:
+        - environmentId
+        - environmentApprovalPermissionType
+      properties:
+        environmentId:
+          type: string
+          format: uuid
+          description: Identifier of the Environment.
+        environmentApprovalPermissionType:
+          $ref: "#/components/schemas/EnvironmentApprovalPermissionType"
+    CreatePermissionGroupRequest:
+      type: object
+      additionalProperties: false
+      description: >
+        A new Permission Group, as ConfigCat's model. Left out, `accessType`
+        is `custom` and `newEnvironmentAccessType` is `none`.
+        Confeature supports the access to setting values only, so every field
+        starting with `can` must be false or absent, and every approval
+        permission `cannotApprove` or absent. Anything else is a 400
+        `unsupported_permission`: a right is never stored without being
+        enforced. A field this model does not have is a 400 too.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Name of the Permission Group.
+        canManageMembers:
+          type: boolean
+          description: Group members can manage team members.
+        canCreateOrUpdateConfig:
+          type: boolean
+          description: Group members can create/update Configs.
+        canDeleteConfig:
+          type: boolean
+          description: Group members can delete Configs.
+        canCreateOrUpdateEnvironment:
+          type: boolean
+          description: Group members can create/update Environments.
+        canDeleteEnvironment:
+          type: boolean
+          description: Group members can delete Environments.
+        canCreateOrUpdateSetting:
+          type: boolean
+          description: Group members can create/update Feature Flags and Settings.
+        canTagSetting:
+          type: boolean
+          description: Group members can attach/detach Tags to Feature Flags and Settings.
+        canDeleteSetting:
+          type: boolean
+          description: Group members can delete Feature Flags and Settings.
+        canCreateOrUpdateTag:
+          type: boolean
+          description: Group members can create/update Tags.
+        canDeleteTag:
+          type: boolean
+          description: Group members can delete Tags.
+        canManageWebhook:
+          type: boolean
+          description: Group members can create/update/delete Webhooks.
+        canUseExportImport:
+          type: boolean
+          description: Group members can use the export/import feature.
+        canManageProductPreferences:
+          type: boolean
+          description: Group members can update Product preferences.
+        canManageIntegrations:
+          type: boolean
+          description: Group members can add and configure integrations.
+        canViewSdkKey:
+          type: boolean
+          description: Group members have access to SDK keys.
+        canRotateSdkKey:
+          type: boolean
+          description: Group members can rotate SDK keys.
+        canCreateOrUpdateSegments:
+          type: boolean
+          description: Group members can create/update Segments.
+        canDeleteSegments:
+          type: boolean
+          description: Group members can delete Segments.
+        canViewProductAuditLog:
+          type: boolean
+          description: Group members have access to audit logs.
+        canViewProductStatistics:
+          type: boolean
+          description: Group members have access to product statistics.
+        canDisable2FA:
+          type: boolean
+          description: Group members can disable two-factor authentication for other members.
+        accessType:
+          $ref: "#/components/schemas/AccessType"
+        newEnvironmentAccessType:
+          $ref: "#/components/schemas/EnvironmentAccessType"
+        environmentAccesses:
+          type: array
+          nullable: true
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/CreateOrUpdateEnvironmentAccessModel"
+          description: >
+            The access per Environment, used when `accessType` is `custom`.
+            An Environment left out gets `none`. Confeature bounds the list at 1000.
+        approvalPermissionType:
+          $ref: "#/components/schemas/ApprovalPermissionType"
+        newEnvironmentApprovalPermissionType:
+          $ref: "#/components/schemas/EnvironmentApprovalPermissionType"
+        environmentApprovalPermissions:
+          type: array
+          nullable: true
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/CreateOrUpdateEnvironmentApprovalPermissionModel"
+          description: >
+            The approval permission per Environment. Every entry must be
+            `cannotApprove`. Confeature bounds the list at 1000.
+    UpdatePermissionGroupRequest:
+      type: object
+      additionalProperties: false
+      description: >
+        A Permission Group update, as ConfigCat's model: a field that is
+        absent or null keeps its value, and the result is held to the create
+        bounds, so an empty `name` is a 400. A new `newEnvironmentAccessType`
+        applies to Environments created later; the existing ones keep their
+        access.
+        Confeature supports the access to setting values only, so every field
+        starting with `can` must be false, null or absent, and every approval
+        permission `cannotApprove`, null or absent. Anything else is a 400
+        `unsupported_permission`: a right is never stored without being
+        enforced. A field this model does not have is a 400 too.
+      properties:
+        name:
+          type: string
+          nullable: true
+          minLength: 0
+          maxLength: 255
+          description: Name of the Permission Group.
+        canManageMembers:
+          type: boolean
+          nullable: true
+          description: Group members can manage team members.
+        canCreateOrUpdateConfig:
+          type: boolean
+          nullable: true
+          description: Group members can create/update Configs.
+        canDeleteConfig:
+          type: boolean
+          nullable: true
+          description: Group members can delete Configs.
+        canCreateOrUpdateEnvironment:
+          type: boolean
+          nullable: true
+          description: Group members can create/update Environments.
+        canDeleteEnvironment:
+          type: boolean
+          nullable: true
+          description: Group members can delete Environments.
+        canCreateOrUpdateSetting:
+          type: boolean
+          nullable: true
+          description: Group members can create/update Feature Flags and Settings.
+        canTagSetting:
+          type: boolean
+          nullable: true
+          description: Group members can attach/detach Tags to Feature Flags and Settings.
+        canDeleteSetting:
+          type: boolean
+          nullable: true
+          description: Group members can delete Feature Flags and Settings.
+        canCreateOrUpdateTag:
+          type: boolean
+          nullable: true
+          description: Group members can create/update Tags.
+        canDeleteTag:
+          type: boolean
+          nullable: true
+          description: Group members can delete Tags.
+        canManageWebhook:
+          type: boolean
+          nullable: true
+          description: Group members can create/update/delete Webhooks.
+        canUseExportImport:
+          type: boolean
+          nullable: true
+          description: Group members can use the export/import feature.
+        canManageProductPreferences:
+          type: boolean
+          nullable: true
+          description: Group members can update Product preferences.
+        canManageIntegrations:
+          type: boolean
+          nullable: true
+          description: Group members can add and configure integrations.
+        canViewSdkKey:
+          type: boolean
+          nullable: true
+          description: Group members have access to SDK keys.
+        canRotateSdkKey:
+          type: boolean
+          nullable: true
+          description: Group members can rotate SDK keys.
+        canCreateOrUpdateSegments:
+          type: boolean
+          nullable: true
+          description: Group members can create/update Segments.
+        canDeleteSegments:
+          type: boolean
+          nullable: true
+          description: Group members can delete Segments.
+        canViewProductAuditLog:
+          type: boolean
+          nullable: true
+          description: Group members have access to audit logs.
+        canViewProductStatistics:
+          type: boolean
+          nullable: true
+          description: Group members have access to product statistics.
+        canDisable2FA:
+          type: boolean
+          nullable: true
+          description: Group members can disable two-factor authentication for other members.
+        accessType:
+          allOf:
+            - $ref: "#/components/schemas/AccessType"
+          nullable: true
+        newEnvironmentAccessType:
+          allOf:
+            - $ref: "#/components/schemas/EnvironmentAccessType"
+          nullable: true
+        environmentAccesses:
+          type: array
+          nullable: true
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/CreateOrUpdateEnvironmentAccessModel"
+          description: >
+            The access per Environment, used when `accessType` is `custom`.
+            When sent, it replaces the whole list: an Environment left out gets `none`. Confeature bounds the list at 1000.
+        approvalPermissionType:
+          allOf:
+            - $ref: "#/components/schemas/ApprovalPermissionType"
+          nullable: true
+        newEnvironmentApprovalPermissionType:
+          allOf:
+            - $ref: "#/components/schemas/EnvironmentApprovalPermissionType"
+          nullable: true
+        environmentApprovalPermissions:
+          type: array
+          nullable: true
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/CreateOrUpdateEnvironmentApprovalPermissionModel"
+          description: >
+            The approval permission per Environment. Every entry must be
+            `cannotApprove`. Confeature bounds the list at 1000.
+    CreateOrUpdateEnvironmentAccessModel:
+      type: object
+      additionalProperties: false
+      description: >
+        The access to give in one Environment, as ConfigCat's model, which
+        requires neither field. Without an `environmentId` the entry is a 400.
+        Without an `environmentAccessType` it is `none`.
+      properties:
+        environmentId:
+          type: string
+          format: uuid
+          description: Identifier of the Environment, one of the group's Product.
+        environmentAccessType:
+          $ref: "#/components/schemas/EnvironmentAccessType"
+    CreateOrUpdateEnvironmentApprovalPermissionModel:
+      type: object
+      additionalProperties: false
+      description: >
+        The approval permission to give in one Environment, as ConfigCat's
+        model, which requires neither field. Without an `environmentId` the
+        entry is a 400. Without an `environmentApprovalPermissionType` it is
+        `cannotApprove`, the only value accepted.
+      properties:
+        environmentId:
+          type: string
+          format: uuid
+          description: Identifier of the Environment, one of the group's Product.
+        environmentApprovalPermissionType:
+          $ref: "#/components/schemas/EnvironmentApprovalPermissionType"
     OrganizationMembersModel:
       type: object
       description: >
@@ -12529,8 +13443,8 @@ components:
         deserializer safety, PLUS the additive Confeature values
         `configPublished` and `settingTargetingRulesChanged` (a change to a
         value's targeting rules, its sensitive comparison values redacted;
-        ConfigCat records it under `settingValueChanged`). Confeature's emitter
-        only produces the config-plane subset it supports.
+        ConfigCat records it under `settingValueChanged`). Confeature only
+        records the ones for what it supports.
       enum:
         - productCreated
         - productChanged
@@ -13316,6 +14230,16 @@ tags:
       no existence enumeration. Schema names mirror ConfigCat's
       `OrganizationModel`, `OrganizationAdminModel`,
       `OrganizationMemberModel`, `OrganizationMembersModel` byte-for-byte.
+  - name: Permission Groups
+    description: >
+      ConfigCat's permission groups: what a member invited into one may reach.
+      A group belongs to a Product. Its members read that Product, its Configs
+      and their settings, and read or change setting values in the
+      Environments the group grants. They reach nothing else in the
+      Organization: this document's introduction lists the operations they may
+      call. A member joins a group by invitation (`permissionGroupId` of
+      POST /v1/users/invite). ConfigCat's other rights are not supported yet
+      and are refused.
   - name: Usage&Quota
     description: >
       ConfigCat's usage and quota read: an Organization's usage against its
