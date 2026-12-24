@@ -4809,9 +4809,10 @@ paths:
         because every caller of this operation has access to every Environment
         of the product. `changeRequestUsages` is always empty and
         `changeRequestUsagesInOtherEnvironments` 0 until change requests ship.
-        When the targeting rules to search are 4 MiB or more, this read spends
-        a budget of its own and can also answer 429 `rate_limited`, with the
-        same `Retry-After` header (see the `RateLimited` response).
+        When the values and targeting rules to search are 4 MiB or more, this
+        read spends a budget of its own and can also answer 429
+        `rate_limited`, with the same `Retry-After` header (see the
+        `RateLimited` response).
         `maxPredefinedVariations` is Confeature's technical maximum, 100, the
         same for every plan. A deleted setting answers 404, as a missing one.
         Reading this never answers 402.
@@ -8631,9 +8632,10 @@ components:
         variations, made by `getPredefinedVariations` and by an
         `updatePredefinedVariations` that deletes a variation or changes its
         value. It spends a separate budget of the organization: one token for
-        each full 4 MiB of targeting rules to search, at most 200, from a
-        burst of 200 tokens that refills by one per second. A search under 4
-        MiB is free. This is Confeature's own limit, the same for every plan.
+        each full 4 MiB of values and targeting rules to search, at most 200,
+        from a burst of 200 tokens that refills by one per second. A search
+        under 4 MiB is free. This is Confeature's own limit, the same for
+        every plan.
       headers:
         Retry-After:
           required: true

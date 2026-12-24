@@ -1182,7 +1182,7 @@ export interface paths {
      *
      *     Confeature's own rule, which ConfigCat does not document: a prerequisite flag condition that compares this setting with the variation's value is a usage too, and its entry carries the `settingId` of the setting that holds the condition.
      *
-     *     Confeature divergences: `usagesInOtherEnvironments` is always 0, because every caller of this operation has access to every Environment of the product. `changeRequestUsages` is always empty and `changeRequestUsagesInOtherEnvironments` 0 until change requests ship. When the targeting rules to search are 4 MiB or more, this read spends a budget of its own and can also answer 429 `rate_limited`, with the same `Retry-After` header (see the `RateLimited` response). `maxPredefinedVariations` is Confeature's technical maximum, 100, the same for every plan. A deleted setting answers 404, as a missing one. Reading this never answers 402.
+     *     Confeature divergences: `usagesInOtherEnvironments` is always 0, because every caller of this operation has access to every Environment of the product. `changeRequestUsages` is always empty and `changeRequestUsagesInOtherEnvironments` 0 until change requests ship. When the values and targeting rules to search are 4 MiB or more, this read spends a budget of its own and can also answer 429 `rate_limited`, with the same `Retry-After` header (see the `RateLimited` response). `maxPredefinedVariations` is Confeature's technical maximum, 100, the same for every plan. A deleted setting answers 404, as a missing one. Reading this never answers 402.
      */
     get: operations["getPredefinedVariations"];
     /**
@@ -4801,7 +4801,7 @@ export interface components {
     /**
      * @description Too many management writes for this organization (#934). Each organization may make a burst of 200 writes, then one per second; every principal of the organization (session, management token, CLI or MCP token) spends the same budget. Nothing was written: retry after Retry-After seconds. Reads do not spend this budget.
      *
-     *     The same answer covers the search for the usages of predefined variations, made by `getPredefinedVariations` and by an `updatePredefinedVariations` that deletes a variation or changes its value. It spends a separate budget of the organization: one token for each full 4 MiB of targeting rules to search, at most 200, from a burst of 200 tokens that refills by one per second. A search under 4 MiB is free. This is Confeature's own limit, the same for every plan.
+     *     The same answer covers the search for the usages of predefined variations, made by `getPredefinedVariations` and by an `updatePredefinedVariations` that deletes a variation or changes its value. It spends a separate budget of the organization: one token for each full 4 MiB of values and targeting rules to search, at most 200, from a burst of 200 tokens that refills by one per second. A search under 4 MiB is free. This is Confeature's own limit, the same for every plan.
      */
     RateLimited: {
       headers: {
