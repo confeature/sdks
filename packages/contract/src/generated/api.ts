@@ -810,7 +810,7 @@ export interface paths {
     get: operations["getSettingValueV2"];
     /**
      * Replace a setting's value in one environment (v2)
-     * @description Replaces the whole evaluation formula: a field that is not listed is reset. The value goes live in this environment with no publish call; the response is 200 only once it is in the environment's edge storage. A 503 means the value is saved but not live yet: retry the same request after Retry-After. A body without `targetingRules` deletes them. Targeting rules take user conditions with any of ConfigCat's 36 comparators, and prerequisite flag conditions: `equals` or `doesNotEqual` on another setting of the same config, with a value of that setting's type. A write that would make the settings' prerequisites form a cycle in this environment is refused, and writes nothing. A rule serves a value or percentage options; the last rule may have no conditions and serve percentage options to all other users. `percentageEvaluationAttribute` names the user attribute percentage options bucket on (null is Identifier). Segment conditions take `isIn` or `isNotIn` on a segment of the setting's own product. A management token also needs config:publish. Aligned with ConfigCat's replace-setting-value-v2.
+     * @description Replaces the whole evaluation formula: a field that is not listed is reset. The value goes live in this environment with no publish call; the response is 200 only once it is in the environment's edge storage. A 503 means the value is saved but not live yet: retry the same request after Retry-After. A body without `targetingRules` deletes them. Targeting rules take user conditions with any of ConfigCat's 36 comparators, and prerequisite flag conditions: `equals` or `doesNotEqual` on another setting of the same config, with a value of that setting's type. A write that would make the settings' prerequisites form a cycle in this environment is refused, and writes nothing. A rule serves a value or percentage options; the last rule may have no conditions and serve percentage options to all other users. `percentageEvaluationAttribute` names the user attribute percentage options bucket on (null is Identifier). Segment conditions take `isIn` or `isNotIn` on a segment of the setting's own product. Each served value, and each prerequisite's comparison value, is given as a typed value or as the id of a predefined variation (see `UpdateValueModel`); the SDKs always receive the typed value. A management token also needs config:publish. Aligned with ConfigCat's replace-setting-value-v2.
      */
     put: operations["replaceSettingValueV2"];
     post?: never;
@@ -820,6 +820,10 @@ export interface paths {
     /**
      * Update a setting's value in one environment with JSON Patch (v2)
      * @description Applies an RFC 6902 JSON Patch to the setting's evaluation formula (the model a PUT takes), then validates and writes the result as a PUT would. Every operation (add, remove, replace, move, copy, test), array index, `-` and RFC 6901 escape is supported on `/defaultValue`, `/targetingRules` and `/percentageEvaluationAttribute` and anything below them, in `path` and in `from`; the patch is atomic. At most 100 operations. A stale `latestVersionId` answers 409 before the patch is applied. A patch that changes nothing answers 204. Aligned with ConfigCat's update-setting-value-v2.
+     *
+     *     A patch can name a predefined variation, as in ConfigCat: for example `replace` on `/defaultValue/predefinedVariationId`. In the document the patch applies to, each value holds its typed field. It also holds `predefinedVariationId`, an id or null, when its setting (the prerequisite, for a prerequisite's comparison value) has predefined variations. A `test` of a whole value object must then include it.
+     *
+     *     Confeature's own rules keep the two fields of a value in agreement. Writing a typed field, removing it or setting it to null clears the id beside it; a typed field that is already null can be set to null with no effect. Writing an id clears the typed field. Removing the id, or setting it to null, keeps the typed value. The last operation wins. An operation that writes a whole value object clears nothing, so an id and a typed field inside it must agree (400 otherwise).
      */
     patch: operations["updateSettingValueV2"];
     trace?: never;
@@ -1017,7 +1021,7 @@ export interface paths {
      * Create a setting within a config
      * @description The new setting goes live with no publish call: when the 201 arrives it is served, with its initial value, in every published environment of the config. An environment never published receives it at its first publish. If the edge cannot be updated at that moment, the setting is still created and the 201 stands; the edge update is retried automatically.
      *
-     *     The body is ConfigCat's `CreateSettingInitialValues` (#938). `initialValues` sets the setting's value in the environments it names; every other environment starts at the type's zero value (`false`, `""`, `0`). The setting and all of its initial values are written together or not at all. Initial values are value writes: a management token needs `setting-value:write` as well, and an initial value that cannot reach the edge answers 503 with everything saved.
+     *     The body is ConfigCat's `CreateSettingInitialValues` (#938). `initialValues` sets the setting's value in the environments it names; every other environment starts at the type's zero value (`false`, `""`, `0`). The setting and all of its initial values are written together or not at all. Initial values are value writes: a management token needs `setting-value:write` as well, and an initial value that cannot reach the edge answers 503 with everything saved. With `predefinedVariations`, each initial value follows the rule of `InitialValue.value`.
      */
     post: operations["createSetting"];
     delete?: never;
@@ -1174,14 +1178,24 @@ export interface paths {
      * Get predefined variations
      * @description The predefined variations of a Feature Flag or Setting, in their order, with their usages in the Environments, as ConfigCat's `PredefinedVariationsWithUsagesModel`. `environments` lists every Environment of the setting's product, each with `accessType: full`: a member limited to a permission group may not call this operation, and nothing limits any other caller per Environment.
      *
-     *     Confeature divergences: `usages` is always empty and `usagesInOtherEnvironments` is 0 until a setting value can name a predefined variation, and `changeRequestUsages` is always empty and `changeRequestUsagesInOtherEnvironments` 0 until change requests ship. `maxPredefinedVariations` is Confeature's technical maximum, 100, the same for every plan. A deleted setting answers 404, as a missing one. Reading this never answers 402.
+     *     `usages` holds the places that use a variation, one entry for each pair of setting and Environment. A variation is used where the setting's default value, a rule's value or a percentage option serves it. It makes no difference whether that value was written by id or as a typed value. A management token needs both `setting:read` and `setting-value:read`: the usages tell which value is served where.
+     *
+     *     Confeature's own rule, which ConfigCat does not document: a prerequisite flag condition that compares this setting with the variation's value is a usage too, and its entry carries the `settingId` of the setting that holds the condition.
+     *
+     *     Confeature divergences: `usagesInOtherEnvironments` is always 0, because every caller of this operation has access to every Environment of the product. `changeRequestUsages` is always empty and `changeRequestUsagesInOtherEnvironments` 0 until change requests ship. When the targeting rules to search are 4 MiB or more, this read spends a budget of its own and can also answer 429 `rate_limited`, with the same `Retry-After` header (see the `RateLimited` response). `maxPredefinedVariations` is Confeature's technical maximum, 100, the same for every plan. A deleted setting answers 404, as a missing one. Reading this never answers 402.
      */
     get: operations["getPredefinedVariations"];
     /**
      * Update predefined variations
-     * @description Replaces the whole list of the setting's predefined variations, in the request's order, and answers the stored list as ConfigCat's `PredefinedVariationsModel`. An entry with a `predefinedVariationId` updates that variation of the setting; an entry without one creates a variation with a new id; a stored variation absent from the request is deleted. Every value must match the setting's type and stay in its value domain (an int32, the string length limit, a finite double), and the served values of one setting are distinct. A predefined variation's value can only be updated, and the variation deleted, if it is not used anywhere in your feature flags; its name and hint can always be updated. The variations never change what the SDKs are served: nothing is published and no config is re-projected.
+     * @description Replaces the whole list of the setting's predefined variations, in the request's order, and answers the stored list as ConfigCat's `PredefinedVariationsModel`. An entry with a `predefinedVariationId` updates that variation of the setting; an entry without one creates a variation with a new id; a stored variation absent from the request is deleted. Every value must match the setting's type and stay in its value domain (an int32, the string length limit, a finite double), and the served values of one setting are distinct. A predefined variation's value can only be updated, and the variation deleted, if it is not used anywhere in your feature flags, that is, if it has no entry in the `usages` of `getPredefinedVariations`; its name and hint can always be updated. Changing the list never changes what the SDKs are served: nothing is published and no config is re-projected.
      *
-     *     Confeature divergences, each the same for every plan: at most 100 variations per setting (Confeature's technical maximum, reported as `maxPredefinedVariations`), the whole ordered list at most 900,000 bytes of UTF-8 JSON (400), and a body of at most 1 MiB (413). The optional `reason` is a Confeature addition: the change note for the audit log, required when the product requires a reason for changes; a ConfigCat client omits it. The body is accepted as `application/json` only (ConfigCat also lists `text/json` and `application/*+json`), as on every other write of this contract. A change is audited as `predefinedVariationsChanged`; Confeature has no `settingConvertedToPredefinedVariations` event, because a setting needs no conversion to hold variations. This never answers 402.
+     *     Predefined variations constrain the setting's values, as in ConfigCat. Once a setting has variations, each value it serves (the default value, a rule's value, a percentage option) must be the value of one of them; any other value answers 400. ConfigCat documents this answer for the initial values of a new setting only; giving it on the v1 and v2 value routes too is Confeature's own rule. Values are compared exactly: in JSON-text mode, `{"a":1}` and `{"a": 1}` are two values.
+     *
+     *     Confeature divergences, the exceptions to that rule. A boolean setting always accepts `true` and `false`, so that a flag can always be switched off. A value write may keep a value that the stored value it replaces already holds, as its default or anywhere in its rules. The comparison value of a prerequisite flag condition may be any value of the prerequisite's type.
+     *
+     *     Confeature does not convert a setting that receives its first variations. Its stored values stay as they are, and one that matches no variation is still served and reads a null `predefinedVariationId`. There is no conversion back either: once a value uses a variation, a string, int or double setting can no longer return to free values. While no value uses a variation, the list can be emptied.
+     *
+     *     Confeature divergences, each the same for every plan: at most 100 variations per setting (Confeature's technical maximum, reported as `maxPredefinedVariations`), the whole ordered list at most 900,000 bytes of UTF-8 JSON (400), and a body of at most 1 MiB (413). The optional `reason` is a Confeature addition: the change note for the audit log, required when the product requires a reason for changes; a ConfigCat client omits it. The body is accepted as `application/json` only (ConfigCat also lists `text/json` and `application/*+json`), as on every other write of this contract. A change is audited as `predefinedVariationsChanged`; Confeature has no `settingConvertedToPredefinedVariations` event, because a setting needs no conversion to hold variations. An update that deletes a variation or changes its value must search the targeting rules for its usages, so it can answer 429 with write budget left (see the `RateLimited` response). This never answers 402.
      */
     put: operations["updatePredefinedVariations"];
     post?: never;
@@ -2624,7 +2638,7 @@ export interface components {
      * @enum {string}
      */
     SettingType: "boolean" | "string" | "int" | "double";
-    /** @description ConfigCat's `CreateSettingInitialValues` (#938): `key`, `name`, `settingType` and an optional `hint` and `initialValues`. `settingType` is the canonical field; `type` is its alias, kept for clients written before it. One of the two is required, and a body with both must give the same type. An environment not named in `initialValues` is seeded with the type's zero value (`boolean → false`, `string → ""`, `int → 0`, `double → 0`). `tags` assigns tags to the new setting (#1009). `predefinedVariations` gives the new setting its predefined variations, written with the setting in the same operation. Public creation accepts an omitted, false or null `isJson` and refuses true with a 400 (#818). `order` and `settingIdToInitFrom` are accepted when omitted or null and otherwise refused with a 400 naming the corresponding ticket. */
+    /** @description ConfigCat's `CreateSettingInitialValues` (#938): `key`, `name`, `settingType` and an optional `hint` and `initialValues`. `settingType` is the canonical field; `type` is its alias, kept for clients written before it. One of the two is required, and a body with both must give the same type. An environment not named in `initialValues` is seeded with the type's zero value (`boolean → false`, `string → ""`, `int → 0`, `double → 0`). `tags` assigns tags to the new setting (#1009). `predefinedVariations` gives the new setting its predefined variations, written with the setting in the same operation. The type's zero value is seeded even when none of them has it, and it then reads a null `predefinedVariationId` (Confeature's own rule). Public creation accepts an omitted, false or null `isJson` and refuses true with a 400 (#818). `order` and `settingIdToInitFrom` are accepted when omitted or null and otherwise refused with a 400 naming the corresponding ticket. */
     CreateSettingRequest: {
       key: components["schemas"]["SettingKey"];
       /** @description Human-readable display label (ConfigCat SettingModel.name). */
@@ -2637,7 +2651,7 @@ export interface components {
       initialValues?: components["schemas"]["InitialValue"][] | null;
       /** @description The IDs of the tags attached to the setting (ConfigCat's `CreateSettingInitialValues.tags`). Absent, null or empty assigns none; a repeated id counts once. Each tag must belong to the config's product. The assignments are written with the setting, or not at all. Confeature divergences, enforced by the api rather than stated as schema bounds: at most 100 distinct tags per setting, and every refusal (a tag of another product or org, an id that does not exist or is out of range, more than 100 distinct ids) answers the same fixed 400 body, which names no id, so a foreign tag is indistinguishable from a missing one. */
       tags?: number[] | null;
-      /** @description The new setting's predefined variations, in order, held to the rules of `updatePredefinedVariations`: values that match `settingType` and are distinct, at most 100 variations, the whole list at most 900,000 bytes of UTF-8 JSON (400), and a body of at most 1 MiB (413). Confeature divergences, the same for every plan; this never answers 402. Null or absent creates none. */
+      /** @description The new setting's predefined variations, in order, held to the rules of `updatePredefinedVariations`: values that match `settingType` and are distinct, at most 100 variations, the whole list at most 900,000 bytes of UTF-8 JSON (400), and a body of at most 1 MiB (413). Confeature divergences, the same for every plan; this never answers 402. The values in `initialValues` must then match one of them (see `InitialValue.value`). Null or absent creates none. */
       predefinedVariations?: components["schemas"]["CreatePredefinedVariationModel"][] | null;
       /**
        * Format: int32
@@ -2658,6 +2672,7 @@ export interface components {
     InitialValue: {
       /** Format: uuid */
       environmentId: string;
+      /** @description The initial value in the given Environment. In case of a Feature Flag with predefined variations, the value must match one of the predefined variations' value (400 otherwise). Confeature divergence: a boolean setting accepts `true` and `false` whatever its variations. */
       value: boolean | string | number;
     };
     /** @description Partial update of a Setting's mutable METADATA only. Every field is optional and only the fields present in the body are written (mirrors `UpdateConfigRequest`). `name`/`hint`/`tags` map 1:1 to ConfigCat's `SettingModel.name`/`SettingModel.hint`/`SettingModel.tags`. The setting's `key` and `type` are IMMUTABLE — they are NOT on this body; its per-environment VALUE is edited via the per-environment value endpoint, not here. */
@@ -2982,7 +2997,7 @@ export interface components {
        */
       maxPredefinedVariations: number;
     };
-    /** @description A Predefined Variation with its usages, as ConfigCat's `PredefinedVariationWithUsagesModel`. In Confeature `usages` and `changeRequestUsages` are always empty, and both counts are 0: no setting value can name a predefined variation yet, and there are no change requests. */
+    /** @description A Predefined Variation with its usages, as ConfigCat's `PredefinedVariationWithUsagesModel`. In Confeature `changeRequestUsages` is always empty and its count 0: there are no change requests. What counts as a usage is stated in `getPredefinedVariations`. */
     PredefinedVariationWithUsagesModel: {
       value: components["schemas"]["PredefinedVariationValueModel"];
       /** @description The name of the Predefined Variation, shown on the Dashboard UI. If not set, the Value will be shown. */
@@ -3009,7 +3024,7 @@ export interface components {
        */
       changeRequestUsagesInOtherEnvironments: number;
     };
-    /** @description A setting value that serves the variation, as ConfigCat's `PredefinedVariationUsageModel`. */
+    /** @description A setting that serves the variation in an Environment, or compares with it in a prerequisite flag condition, as ConfigCat's `PredefinedVariationUsageModel`. */
     PredefinedVariationUsageModel: {
       /** Format: int32 */
       settingId: number;
@@ -3067,7 +3082,7 @@ export interface components {
        */
       doubleValue?: number | null;
     };
-    /** @description A typed value, as ConfigCat's `ValueModel`: exactly the field that matches the setting's type is non-null. */
+    /** @description A typed value, as ConfigCat's `ValueModel`: exactly one typed field, the one that matches the setting's type, is non-null. `predefinedVariationId` names the predefined variation with that value, or is null. */
     ValueModel: {
       boolValue: boolean | null;
       stringValue: string | null;
@@ -3077,11 +3092,15 @@ export interface components {
       doubleValue: number | null;
       /**
        * Format: uuid
-       * @description Always null in Confeature.
+       * @description The predefined variation that has this value, among those of the setting, or of the prerequisite for a prerequisite's comparison value. Null when none has it. Confeature divergence: the id is always found from the value, so a change to the list of variations can change it with no value write and no new `lastVersionId`.
        */
       predefinedVariationId: string | null;
     };
-    /** @description The value to set, as ConfigCat's `UpdateValueModel`: exactly one field, the one matching the setting's type, is non-null. `predefinedVariationId` is refused (400). */
+    /**
+     * @description The value to set, as ConfigCat's `UpdateValueModel`: the one typed field that matches the setting's type, or the `predefinedVariationId` of one of the setting's predefined variations, which sets that variation's value. A null id is the same as no id. An id that is not a variation of the setting is refused (400), with one message whether it is unknown, deleted or another setting's. On a setting with predefined variations, a typed value must match one of them, with the exceptions stated in `updatePredefinedVariations`.
+     *
+     *     Confeature's own rule, which ConfigCat does not document: both may be sent when they agree, as a value read and sent back does. An id beside a typed field that holds another value, or that is of another type, is refused (400).
+     */
     UpdateValueModel: {
       boolValue?: boolean | null;
       stringValue?: string | null;
@@ -3296,7 +3315,7 @@ export interface components {
       segmentId: string;
       comparator: components["schemas"]["SegmentComparator"];
     };
-    /** @description A condition on a prerequisite flag, as ConfigCat's model: another setting of the same config, and a value of that setting's type (the one typed field of its type is set). The prerequisite is evaluated in the same environment. */
+    /** @description A condition on a prerequisite flag, as ConfigCat's model: another setting of the same config, and a value of that setting's type: its one typed field, or the `predefinedVariationId` of one of the prerequisite's predefined variations, not of the setting that holds the condition. A typed value here need not match a variation. The prerequisite is evaluated in the same environment. */
     UpdatePrerequisiteFlagConditionModel: {
       /** Format: int32 */
       prerequisiteSettingId: number;
@@ -3559,14 +3578,14 @@ export interface components {
       /** @description Whether the invitation has expired. True when the invitation's expiry instant has passed; independent of redemption state. */
       expired: boolean;
     };
-    /** @description A management write refused because its organization's write budget is spent (#934). One constant body, the same the CLI device flow's per-IP limit answers. */
+    /** @description A request refused because its organization's write budget is spent (#934), or its budget for searching variation usages (see the `RateLimited` response). One constant body, the same the CLI device flow's per-IP limit answers. */
     RateLimited: {
       /** @enum {string} */
       error: "rate_limited";
       /** @enum {string} */
       message: "too many requests";
     };
-    /** @description A value write that was saved but did not reach the edge (#879). One constant body for every cause. */
+    /** @description A value write that was saved but did not reach the edge (#879). One constant body for every cause; the v1 value PUT also answers it when it lost a race and wrote nothing. */
     ValueNotLive: {
       /** @enum {string} */
       error: "not_live";
@@ -3587,7 +3606,7 @@ export interface components {
     };
     /** @description The v1 value PUT body, ConfigCat's `UpdateSettingValueModel`: a full replace, so an omitted `rolloutRules` or `rolloutPercentageItems` resets them. Rules and percentage items are accepted on Config V1 configs only. */
     UpdateSettingValueModel: {
-      /** @description The per-environment value. Its JSON type MUST respect the setting's type — a boolean for `boolean`, a string for `string`, an integer for `int`, any finite number for `double`. */
+      /** @description The per-environment value. Its JSON type MUST respect the setting's type — a boolean for `boolean`, a string for `string`, an integer for `int`, any finite number for `double`. On a setting with predefined variations it must match one of them, and so must the value of each rule and percentage item, with the exceptions stated in `updatePredefinedVariations`. This route takes no variation id, as ConfigCat's. */
       value: boolean | string | number;
       /** @description The Config V1 targeting rules, in evaluation order. Null or absent means none. Accepted on a Config V1 config only. */
       rolloutRules?: components["schemas"]["UpdateRolloutRuleModel"][] | null;
@@ -4750,7 +4769,7 @@ export interface components {
         "application/xml": string;
       };
     };
-    /** @description Invalid request: a value that does not respect the setting's type or bounds, more than one value field, a predefined variation, a targeting rule that breaks a formula invariant or a limit of `featureFlagLimitations` (the message names the field, never the value), a comparison value of the wrong kind for its comparator, an empty list, a semantic version no SDK can parse, a number that is not finite, percentage options that break a rule of `percentageOptions` (integers 0 to 100 summing to 100, exactly two for a boolean setting), a prerequisite flag condition on the setting itself, on a setting that is not in this config (missing or another config's, one message), with a value of another type than its prerequisite's, or that would form a cycle of prerequisites, a segment condition on a segment that is not in this product (missing or another product's, one message), an invalid JSON Patch, a formula larger than 900000 bytes, a missing required reason, environment and setting in different products, or a config whose evaluationVersion is not v2. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
+    /** @description Invalid request: a value that does not respect the setting's type or bounds, more than one typed field, a `predefinedVariationId` that is not a variation of the setting (of the prerequisite, for its comparison value) or that disagrees with the typed field beside it, a typed value that matches none of the setting's predefined variations, unless the setting is boolean or its stored value already holds it (see `updatePredefinedVariations`), a targeting rule that breaks a formula invariant or a limit of `featureFlagLimitations` (the message names the field, never the value), a comparison value of the wrong kind for its comparator, an empty list, a semantic version no SDK can parse, a number that is not finite, percentage options that break a rule of `percentageOptions` (integers 0 to 100 summing to 100, exactly two for a boolean setting), a prerequisite flag condition on the setting itself, on a setting that is not in this config (missing or another config's, one message), with a value of another type than its prerequisite's, or that would form a cycle of prerequisites, a segment condition on a segment that is not in this product (missing or another product's, one message), an invalid JSON Patch, a formula larger than 900000 bytes (a variation id counts as the value it names), a missing required reason, environment and setting in different products, or a config whose evaluationVersion is not v2. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
     ValueWriteBadRequest: {
       headers: {
         [name: string]: unknown;
@@ -4759,7 +4778,7 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
-    /** @description The stored value changed since `latestVersionId` (or since this request read it). Nothing was written; read the value again and retry. */
+    /** @description The stored value changed since `latestVersionId` (or since this request read it), or a predefined variation this write relied on was changed or removed meanwhile. The second case, like the first, can happen without `latestVersionId`. Nothing was written; read the value again and retry. */
     ValueWriteConflict: {
       headers: {
         [name: string]: unknown;
@@ -4779,10 +4798,14 @@ export interface components {
         "application/json": components["schemas"]["ValueNotLive"];
       };
     };
-    /** @description Too many management writes for this organization (#934). Each organization may make a burst of 200 writes, then one per second; every principal of the organization (session, management token, CLI or MCP token) spends the same budget. Nothing was written: retry after Retry-After seconds. Reads are not limited. */
+    /**
+     * @description Too many management writes for this organization (#934). Each organization may make a burst of 200 writes, then one per second; every principal of the organization (session, management token, CLI or MCP token) spends the same budget. Nothing was written: retry after Retry-After seconds. Reads do not spend this budget.
+     *
+     *     The same answer covers the search for the usages of predefined variations, made by `getPredefinedVariations` and by an `updatePredefinedVariations` that deletes a variation or changes its value. It spends a separate budget of the organization: one token for each full 4 MiB of targeting rules to search, at most 200, from a burst of 200 tokens that refills by one per second. A search under 4 MiB is free. This is Confeature's own limit, the same for every plan.
+     */
     RateLimited: {
       headers: {
-        /** @description Seconds until the organization's next write is admitted. */
+        /** @description Seconds until the budget admits the request. */
         "Retry-After": number;
         [name: string]: unknown;
       };
@@ -6908,7 +6931,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingValue"];
         };
       };
-      /** @description Invalid request body; env and setting do not share a product; `settingType` differs from the setting's; on a Config V1 config, an invalid rule or percentage item (an unknown comparator, both or neither rule kind, a comparison value that is not a number or a version, a segment that is not one of the product's, percentage items that do not sum to 100, a value of the wrong type, more rules than maxTargetingRuleCount): the message names the field, as `/rolloutRules/<index>/...` or `/rolloutPercentageItems/...`, never its value; on a Config V2 config, Config V1 rules or percentage items, or a value that has targeting rules, which this envelope would wipe: the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`); on a Config V1 config, a value whose stored targeting cannot be expressed as Config V1 rules, which this envelope would wipe; or a change note (reason) is required for this change. Nothing is written. Non-empty percentage items are stored as one final rule, so they count as one more rule toward maxTargetingRuleCount and the organization's plan limits, as the v2 value route counts the same stored formula. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
+      /** @description Invalid request body; env and setting do not share a product; `settingType` differs from the setting's; a value that matches none of the setting's predefined variations, unless the setting is boolean or its stored value already holds it (see `updatePredefinedVariations`); on a Config V1 config, an invalid rule or percentage item (an unknown comparator, both or neither rule kind, a comparison value that is not a number or a version, a segment that is not one of the product's, percentage items that do not sum to 100, a value of the wrong type, more rules than maxTargetingRuleCount): the message names the field, as `/rolloutRules/<index>/...` or `/rolloutPercentageItems/...`, never its value; on a Config V2 config, Config V1 rules or percentage items, or a value that has targeting rules, which this envelope would wipe: the message names the v2 value route (`/v2/environments/{environmentId}/settings/{settingId}/value`); on a Config V1 config, a value whose stored targeting cannot be expressed as Config V1 rules, which this envelope would wipe; or a change note (reason) is required for this change. Nothing is written. Non-empty percentage items are stored as one final rule, so they count as one more rule toward maxTargetingRuleCount and the organization's plan limits, as the v2 value route counts the same stored formula. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6955,7 +6978,7 @@ export interface operations {
         };
       };
       429: components["responses"]["RateLimited"];
-      /** @description The value is saved but not live yet. Retry the same request after Retry-After. */
+      /** @description The value is saved but not live yet; or the write lost a race with another change to this setting and nothing was written. The body is the same in both cases. Retry the same request after Retry-After. */
       503: {
         headers: {
           /** @description Seconds to wait before retrying. */
@@ -8339,7 +8362,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingModel"];
         };
       };
-      /** @description Invalid request body: `settingType` and `type` disagree, an initial value does not fit the setting type, an environment is named twice, a tag cannot be assigned (one fixed body, see `CreateSettingRequest.tags`), a field Confeature does not support yet is not empty, or a change note is required. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description Invalid request body: `settingType` and `type` disagree, an initial value does not fit the setting type or matches none of the new setting's predefined variations (a boolean setting is exempt), an environment is named twice, a tag cannot be assigned (one fixed body, see `CreateSettingRequest.tags`), a field Confeature does not support yet is not empty, or a change note is required. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -9027,7 +9050,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description The token lacks the setting:read scope. */
+      /** @description The token lacks setting:read or setting-value:read. */
       403: {
         headers: {
           [name: string]: unknown;
