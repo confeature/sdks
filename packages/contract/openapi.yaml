@@ -6498,7 +6498,7 @@ paths:
           description: >
             The permission group id is not a positive integer.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
-            Also `audit_quota_exceeded`, only if the audit log is full and the part of its extra room open to deleting a group is full too. The write is rolled back. Do not retry automatically.
+            Also `audit_quota_exceeded`, only if the audit entry fits neither in the audit log nor in the part of its extra room open to deleting a group. The write is rolled back. Do not retry automatically.
             Removing the group's members from the Organization may still work: it has more room.
           content:
             application/json:
