@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.22.1
+  version: 0.22.2
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -31,6 +31,11 @@ info:
     deleting one's own account. Deleting a permission group may use only the
     first half of it. Each still records its audit entry, and fails with the
     same 400 when its room is full too.
+    A member limited to a permission group can change a setting value only if
+    the organization's whole audit log, whoever filled it, is at most 32 MiB
+    with that write. Otherwise the write fails with the same 400. This lower
+    limit does not apply to deleting one's own account. Creating or deleting a
+    Public API credential adds nothing to this log.
     No history is evicted to admit a write. Expired entries stop appearing
     immediately and release their charge when scheduled cleanup removes them.
 
@@ -2598,6 +2603,7 @@ paths:
             stored formula.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
             Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+            A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write.
           content:
             application/json:
               schema:
@@ -8476,6 +8482,7 @@ components:
         evaluationVersion is not v2.
         Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
         Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+        A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write.
       content:
         application/json:
           schema:
