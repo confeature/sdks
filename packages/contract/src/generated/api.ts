@@ -620,12 +620,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List management tokens */
+    /**
+     * List management tokens (platform operator only)
+     * @description Confeature extension, for the platform operator only: ConfigCat has no such token, and it is never offered to customers. A customer's server uses a Public API credential instead, limited by a permission group when the group allows the work (see `basicAuth`).
+     */
     get: operations["listTokens"];
     put?: never;
     /**
-     * Create a management token
-     * @description The caller must be a platform operator holding `token:write`, and every scope of the new token must be one the caller holds: a management token holds its own scopes, and a dashboard session holds every scope. Holding the requested scopes is necessary but not sufficient: a dashboard session acting outside the founder Organization, the one that runs the Confeature service itself, holds them all and is still refused (see the `403`).
+     * Create a management token (platform operator only)
+     * @description Confeature extension, for the platform operator only: ConfigCat has no such token, and it is never offered to customers. A customer's server uses a Public API credential instead, limited by a permission group when the group allows the work (see `basicAuth`).
+     *     The caller must be a platform operator holding `token:write`, and every scope of the new token must be one the caller holds: a management token holds its own scopes, and a dashboard session holds every scope. Holding the requested scopes is necessary but not sufficient: a dashboard session acting outside the founder Organization, the one that runs the Confeature service itself, holds them all and is still refused (see the `403`).
      */
     post: operations["createToken"];
     delete?: never;
@@ -644,7 +648,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /** Revoke a management token */
+    /**
+     * Revoke a management token (platform operator only)
+     * @description Confeature extension, for the platform operator only: ConfigCat has no such token, and it is never offered to customers. A customer's server uses a Public API credential instead, limited by a permission group when the group allows the work (see `basicAuth`).
+     */
     delete: operations["revokeToken"];
     options?: never;
     head?: never;
@@ -2056,7 +2063,7 @@ export interface paths {
     put?: never;
     /**
      * Create a Public API credential for the session user (cookie-session authed).
-     * @description Mints a username / password pair bound to the signed-in user. The credential acts as its owner: org-scoped to the owner's current membership and role on every request, never more. The `password` is in this response ONLY (`Cache-Control: no-store`) and is stored hashed; it cannot be read again. Cookie-session only, so no credential can mint another. A user holds at most 10 live credentials (neither revoked nor expired): the 11th answers `409 credential_limit` until one is revoked or expires. A credential never expires unless `expiresAt` is sent.
+     * @description Mints a username / password pair bound to the signed-in user. The credential acts as its owner, with the owner's current memberships and roles on every request, never more. The `password` is in this response ONLY (`Cache-Control: no-store`) and is stored hashed; it cannot be read again. Cookie-session only, so no credential can mint another. A user holds at most 10 live credentials (neither revoked nor expired): the 11th answers `409 credential_limit` until one is revoked or expires. A credential never expires unless `expiresAt` is sent.
      */
     post: operations["createPublicApiCredential"];
     delete?: never;

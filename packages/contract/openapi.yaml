@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.22.2
+  version: 0.22.3
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -1713,8 +1713,13 @@ paths:
   /v1/tokens:
     post:
       operationId: createToken
-      summary: Create a management token
+      summary: Create a management token (platform operator only)
       description: >
+        Confeature extension, for the platform operator only: ConfigCat has no
+        such token, and it is never offered to customers. A customer's server
+        uses a Public API credential instead, limited by a permission group when
+        the group allows the work (see `basicAuth`).
+
         The caller must be a platform operator holding `token:write`, and every
         scope of the new token must be one the caller holds: a management token
         holds its own scopes, and a dashboard session holds every scope. Holding
@@ -1773,7 +1778,12 @@ paths:
           $ref: "#/components/responses/RateLimited"
     get:
       operationId: listTokens
-      summary: List management tokens
+      summary: List management tokens (platform operator only)
+      description: >
+        Confeature extension, for the platform operator only: ConfigCat has no
+        such token, and it is never offered to customers. A customer's server
+        uses a Public API credential instead, limited by a permission group when
+        the group allows the work (see `basicAuth`).
       tags: [Tokens]
       security:
         - bearerAuth: []
@@ -1810,7 +1820,12 @@ paths:
   /v1/tokens/{id}:
     delete:
       operationId: revokeToken
-      summary: Revoke a management token
+      summary: Revoke a management token (platform operator only)
+      description: >
+        Confeature extension, for the platform operator only: ConfigCat has no
+        such token, and it is never offered to customers. A customer's server
+        uses a Public API credential instead, limited by a permission group when
+        the group allows the work (see `basicAuth`).
       tags: [Tokens]
       security:
         - bearerAuth: []
@@ -8087,8 +8102,8 @@ paths:
       summary: Create a Public API credential for the session user (cookie-session authed).
       description: >
         Mints a username / password pair bound to the signed-in user. The
-        credential acts as its owner: org-scoped to the owner's current
-        membership and role on every request, never more. The `password` is in
+        credential acts as its owner, with the owner's current memberships and
+        roles on every request, never more. The `password` is in
         this response ONLY (`Cache-Control: no-store`) and is stored hashed; it
         cannot be read again. Cookie-session only, so no credential can mint
         another. A user holds at most 10 live credentials (neither revoked nor
@@ -8189,14 +8204,21 @@ components:
         (`Authorization: Basic base64(username:password)`), the scheme
         ConfigCat's Public Management API accepts (it names it `Basic`; this
         contract keeps the `<kind>Auth` naming of its other schemes). The
-        principal is the credential's owner, scoped to the owner's CURRENT org
-        and role on every request, exactly as a dashboard session is: a
-        demotion or a removal binds on the next request. It is never a platform
+        principal is the credential's owner, with the owner's CURRENT
+        memberships and roles on every request: a demotion or a removal binds
+        on the next request. It is never a platform
         operator, even when its owner is one: operator-only operations answer
         `403` to it and need the owner's session. Mint, list and revoke
-        credentials on the dashboard's account security page
-        (`/account/security`, the `Public API Credentials` operations). Every
-        failure (wrong password, unknown username, revoked credential, expired
+        credentials on the dashboard's My API Credentials page
+        (`/account/api-credentials`, the `Public API Credentials` operations).
+        Apart from the operator-only and cookie-session-only operations, a
+        credential does what its owner can do, in one organization: of those
+        the owner belongs to, the one joined first. Some operations also work
+        in the owner's other organizations, such as those on flag values,
+        segments, tags and code references. For a server, create it from an
+        account of its own, limited by a permission group when the group allows
+        the work (see the `Permission Groups` tag).
+        Every failure (wrong password, unknown username, revoked credential, expired
         credential, removed owner, malformed header) is the same
         `401 invalid_credentials` with a `WWW-Authenticate: Basic` challenge; too many failures answer
         `429 too_many_attempts` (see `TooManyAttempts`).
@@ -8205,11 +8227,15 @@ components:
       scheme: bearer
       bearerFormat: opaque
       description: >
-        Management API bearer token. Each token carries a list of
-        scopes (e.g., `product:write`, `config:publish`, `tag:read`); the
-        API enforces scope on every /v1/* route. The tag operations take
-        `tag:read` for the reads and `tag:write` for create, update and
-        delete.
+        An opaque token, of one of three kinds. A CLI login and an MCP
+        connection each hold one that acts as the user who approved it, with
+        every scope. A management token acts on the whole platform, with the
+        scopes it was given (e.g., `product:write`, `config:publish`,
+        `tag:read`): where an operation names a scope, the API requires it. It
+        is a Confeature extension for the platform operator only, never offered
+        to customers: a customer's server uses `basicAuth` instead. The tag
+        operations take `tag:read` for the reads and `tag:write` for create,
+        update and delete.
     cookieAuth:
       type: apiKey
       in: cookie
@@ -14221,7 +14247,7 @@ tags:
       Real-user authentication for the back-office. Email + password
       core in v0.1, with an SSO-ready provider interface for future
       Okta / Google Workspace / Azure AD / GitHub OAuth plugins.
-      Management tokens remain the parallel M2M / CLI credential —
+      Management tokens are the platform operator's, never a customer's:
       see the `bearerAuth` security scheme.
   - name: Me
     description: >
@@ -14283,8 +14309,8 @@ tags:
       User-bound Public API credentials: the username / password pairs a
       ConfigCat-compatible client (CLI, Terraform, MCP server, the management
       kill switch) sends as HTTP Basic (`basicAuth`) to the management API.
-      A credential acts as its owner, org-scoped to the owner's current
-      membership and role, never more. Minted, listed and revoked by the owner
+      A credential acts as its owner, with the owner's current memberships and
+      roles, never more. Minted, listed and revoked by the owner
       over a cookie session only (ConfigCat manages them on its dashboard and
       has no API for them). The password is shown once and stored hashed.
   - name: Code References
