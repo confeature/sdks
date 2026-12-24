@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.22.0
+  version: 0.22.1
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -27,6 +27,10 @@ info:
     Confeature retains audit entries for 35 rolling days. This uniform window
     and a 64 MiB logical audit quota per organization are Confeature-specific.
     A write that would exceed the quota fails with 400 audit_quota_exceeded.
+    Above the quota, 1 MiB of extra room is kept for removing a member and for
+    deleting one's own account. Deleting a permission group may use only the
+    first half of it. Each still records its audit entry, and fails with the
+    same 400 when its room is full too.
     No history is evicted to admit a write. Expired entries stop appearing
     immediately and release their charge when scheduled cleanup removes them.
 
@@ -5736,7 +5740,7 @@ paths:
             `bad_request` — the body is malformed or holds an unknown field. Also
             `bad_request` when the request carries a Confeature cookie and its
             body is not JSON.
-            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+            Also `audit_quota_exceeded`, only if the audit log of an Organization the caller leaves is full and the extra room it keeps for removing members is full too. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -6132,7 +6136,7 @@ paths:
             Organization's last admin, whom nobody can remove: an Organization
             always keeps an admin. Nothing is changed.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
-            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+            Also `audit_quota_exceeded`, only if the audit log is full and the extra room it keeps for removing members is full too. The write is rolled back. Do not retry automatically.
           content:
             application/json:
               schema:
@@ -6494,7 +6498,8 @@ paths:
           description: >
             The permission group id is not a positive integer.
             Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
-            Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
+            Also `audit_quota_exceeded`, only if the audit log is full and the part of its extra room open to deleting a group is full too. The write is rolled back. Do not retry automatically.
+            Removing the group's members from the Organization may still work: it has more room.
           content:
             application/json:
               schema:

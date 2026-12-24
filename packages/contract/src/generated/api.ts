@@ -9773,7 +9773,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description `bad_request` — the body is malformed or holds an unknown field. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description `bad_request` — the body is malformed or holds an unknown field. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded`, only if the audit log of an Organization the caller leaves is full and the extra room it keeps for removing members is full too. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -10068,7 +10068,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Bad request. A path parameter is not a UUID, or the Member is the Organization's last admin, whom nobody can remove: an Organization always keeps an admin. Nothing is changed. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description Bad request. A path parameter is not a UUID, or the Member is the Organization's last admin, whom nobody can remove: an Organization always keeps an admin. Nothing is changed. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded`, only if the audit log is full and the extra room it keeps for removing members is full too. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -10379,7 +10379,7 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description The permission group id is not a positive integer. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description The permission group id is not a positive integer. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded`, only if the audit log is full and the part of its extra room open to deleting a group is full too. The write is rolled back. Do not retry automatically. Removing the group's members from the Organization may still work: it has more room. */
       400: {
         headers: {
           [name: string]: unknown;
