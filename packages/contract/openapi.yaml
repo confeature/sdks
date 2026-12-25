@@ -4925,9 +4925,9 @@ paths:
         change is audited as `predefinedVariationsChanged`; Confeature has no
         `settingConvertedToPredefinedVariations` event, because a setting
         needs no conversion to hold variations. An update that deletes a
-        variation or changes its value must search the targeting rules for its
-        usages, so it can answer 429 with write budget left (see the
-        `RateLimited` response). This never answers 402.
+        variation or changes its value must search the values and targeting
+        rules for its usages, so it can answer 429 with write budget left (see
+        the `RateLimited` response). This never answers 402.
       tags: [Settings]
       security:
         - bearerAuth: []
