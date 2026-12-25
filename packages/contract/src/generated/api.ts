@@ -1229,6 +1229,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/products/{productId}/staleflags": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Zombie (stale) flags for Product
+     * @description The Product's Zombie (stale) flags: the Feature Flags and Settings whose value nobody has changed for longer than `staleFlagAgeDays`. Every parameter is optional. ConfigCat's public documentation leaves the rules below open, so they are Confeature's.
+     *
+     *     Defaults: ConfigCat publishes none for this operation. Without a parameter, Confeature reports every flag (`scope=all`) that is unchanged for more than 14 days in at least one Environment (`staleInAnyEnvironments`).
+     *
+     *     What is a change: a write that changes the served value, the targeting rules, the percentage options or the attribute they use, for the flag in that Environment. Creating the flag or the Environment counts as the first one. Renaming or tagging the flag, publishing, and editing a Segment or a prerequisite flag it uses do not count. A flag changed exactly `staleFlagAgeDays` days ago is not stale.
+     *
+     *     What is listed: `environments` holds the Product's Environments minus the ignored ones, and each listed flag has one `settingValues` item for each of them, stale or not. A Config with no listed flag is left out. When no Environment is left, `configs` and `environments` are empty. An ignored identifier that is unknown, deleted or of another Product changes nothing. Environments and Configs are in their display order, flags in the order of their Config's settings list, and tags by `settingTagId`. The list is not paginated, as ConfigCat's.
+     *
+     *     `scope=watchedByMe` keeps the flags watched by the person the credential acts for. A management token acts for no person, so it gets an empty `configs`.
+     *
+     *     A management token needs both `setting:read` and `setting-value:read`: the report dates the value of each flag in each Environment.
+     *
+     *     A large report spends a budget of its own and can also answer 429 `rate_limited`, with the same `Retry-After` header (see the `RateLimited` response). This never answers 402.
+     */
+    get: operations["getStaleflags"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/configs/{configId}/environments/{environmentId}": {
     parameters: {
       query?: never;
@@ -2879,6 +2911,103 @@ export interface components {
       /** @description The content of the reference line. */
       lineText: string | null;
     };
+    /**
+     * @description As ConfigCat's `StaleFlagReminderScope`.
+     * @enum {string}
+     */
+    StaleFlagReminderScope: "all" | "watchedByMe";
+    /**
+     * @description As ConfigCat's `StaleFlagStaleInEnvironmentsType`.
+     * @enum {string}
+     */
+    StaleFlagStaleInEnvironmentsType: "staleInAnyEnvironments" | "staleInAllEnvironments";
+    /** @description As ConfigCat's `StaleFlagProductModel`. Every field is always present. */
+    StaleFlagProductModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Product.
+       */
+      productId: string;
+      /** @description Name of the Product. */
+      name: string;
+      /** @description Configs that contain stale feature flags. */
+      configs: components["schemas"]["StaleFlagConfigModel"][];
+      /** @description The Product's Environments, without the ignored ones. */
+      environments: components["schemas"]["StaleFlagEnvironmentModel"][];
+    };
+    /** @description As ConfigCat's `StaleFlagEnvironmentModel`. Every field is always present. */
+    StaleFlagEnvironmentModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Environment.
+       */
+      environmentId: string;
+      /** @description Name of the Environment. */
+      name: string;
+    };
+    /** @description As ConfigCat's `StaleFlagConfigModel`. Every field is always present. */
+    StaleFlagConfigModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Config.
+       */
+      configId: string;
+      /** @description Name of the Config. */
+      name: string;
+      evaluationVersion: components["schemas"]["EvaluationVersion"];
+      /** @description Config has code references uploaded. */
+      hasCodeReferences: boolean;
+      /** @description Stale feature flags. */
+      settings: components["schemas"]["StaleFlagSettingModel"][];
+    };
+    /** @description As ConfigCat's `StaleFlagSettingModel`. Every field is always present. */
+    StaleFlagSettingModel: {
+      /**
+       * Format: int32
+       * @description Identifier of the Feature Flag or Setting.
+       */
+      settingId: number;
+      /** @description Name of the Feature Flag or Setting. */
+      name: string;
+      /** @description Key of the Feature Flag or Setting. */
+      key: string;
+      /** @description Description of the Feature Flag or Setting. */
+      hint: string | null;
+      /** @description Feature Flag or Setting has code references uploaded. */
+      hasCodeReferences: boolean;
+      /** @description The tags' identifiers attached to the Feature Flag or Setting. */
+      tags: components["schemas"]["StaleFlagSettingTagModel"][];
+      /** @description Environment level feature flag stale data. */
+      settingValues: components["schemas"]["StaleFlagSettingValueModel"][];
+    };
+    /** @description As ConfigCat's `StaleFlagSettingTagModel`. Every field is always present. */
+    StaleFlagSettingTagModel: {
+      /**
+       * Format: int64
+       * @description Identifier of the assignment of the Tag to the setting.
+       */
+      settingTagId: number;
+      /**
+       * Format: int64
+       * @description Identifier of the Tag.
+       */
+      tagId: number;
+    };
+    /** @description As ConfigCat's `StaleFlagSettingValueModel`. Every field is always present. */
+    StaleFlagSettingValueModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Environment.
+       */
+      environmentId: string;
+      /**
+       * Format: date-time
+       * @description When the Feature Flag or Setting last changed in the Environment. Null when that date is not known; `isStale` is then false.
+       */
+      updatedAt: string | null;
+      /** @description Is the feature flag considered stale in the environment. */
+      isStale: boolean;
+    };
     /** @description The setting a v2 value belongs to. Aligned 1:1 with ConfigCat's `SettingDataV2Model`. `creatorEmail` and `creatorFullName` name the member who created the setting, and are null together otherwise. `isWatching` is per caller: two people reading the same setting can read different values. */
     SettingDataV2Model: {
       /** Format: int32 */
@@ -3578,7 +3707,7 @@ export interface components {
       /** @description Whether the invitation has expired. True when the invitation's expiry instant has passed; independent of redemption state. */
       expired: boolean;
     };
-    /** @description A request refused because its organization's write budget is spent (#934), or its budget for searching variation usages (see the `RateLimited` response). One constant body, the same the CLI device flow's per-IP limit answers. */
+    /** @description A request refused because its organization's write budget is spent (#934), or its budget for searching variation usages or for large stale-flag reports (see the `RateLimited` response). One constant body, the same the CLI device flow's per-IP limit answers. */
     RateLimited: {
       /** @enum {string} */
       error: "rate_limited";
@@ -4802,6 +4931,8 @@ export interface components {
      * @description Too many management writes for this organization (#934). Each organization may make a burst of 200 writes, then one per second; every principal of the organization (session, management token, CLI or MCP token) spends the same budget. Nothing was written: retry after Retry-After seconds. Reads do not spend this budget.
      *
      *     The same answer covers the search for the usages of predefined variations, made by `getPredefinedVariations` and by an `updatePredefinedVariations` that deletes a variation or changes its value. It spends a separate budget of the organization: one token for each full 4 MiB of values and targeting rules to search, at most 200, from a burst of 200 tokens that refills by one per second. A search under 4 MiB is free. This is Confeature's own limit, the same for every plan.
+     *
+     *     The same answer covers the report of `getStaleflags`, with a separate budget of the organization that has the Product, the same burst and the same refill. The size of a report is its flags times its Environments (at least one), plus the tags attached to its flags, plus a tenth of the code-reference reports to look through, each counted once for every flag of its Config. All flags and Environments of the Product count, ignored or not. A size under 10,000 is free. Above, it costs one token for each full 1,000, at most 200. This is Confeature's own limit, the same for every plan.
      */
     RateLimited: {
       headers: {
@@ -9243,6 +9374,78 @@ export interface operations {
         };
       };
       429: components["responses"]["RateLimited"];
+    };
+  };
+  getStaleflags: {
+    parameters: {
+      query?: {
+        /** @description The scope of the report. Defaults to `all`, Confeature's choice. */
+        scope?: components["schemas"]["StaleFlagReminderScope"];
+        /** @description The inactivity in days after a feature flag should be considered stale. Defaults to 14, Confeature's choice. */
+        staleFlagAgeDays?: number;
+        /** @description Consider a feature flag as stale if the feature flag is stale in all/any of the environments. Defaults to `staleInAnyEnvironments`, Confeature's choice. */
+        staleFlagStaleInEnvironmentsType?: components["schemas"]["StaleFlagStaleInEnvironmentsType"];
+        /** @description Ignore environment identifiers from the report. Repeat the parameter for each identifier; a comma-separated list is refused. */
+        ignoredEnvironmentIds?: string[];
+        /** @description Ignore feature flags from the report based on their tag identifiers: a flag with at least one of them is left out. Repeat the parameter for each identifier; a comma-separated list is refused. */
+        ignoredTagIds?: number[];
+      };
+      header?: never;
+      path: {
+        /** @description The identifier of the Product. */
+        productId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Product's stale flags, as ConfigCat's `StaleFlagProductModel`. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["StaleFlagProductModel"];
+        };
+      };
+      /** @description The product id is not a UUID, or a query parameter is malformed or out of bounds. The message names the parameter, never its value. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid bearer token. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The token lacks setting:read or setting-value:read. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Product not found. A Product the caller may not access answers the same body. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["TooManyAttempts"];
     };
   };
   getSdkKeys: {

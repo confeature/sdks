@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.22.4
+  version: 0.23.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -5114,6 +5114,174 @@ paths:
                 $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/RateLimited"
+  /v1/products/{productId}/staleflags:
+    # ConfigCat's "List Zombie (stale) flags for Product", copied 1:1: path,
+    # method, tag, parameters and models, field for field. The operationId is
+    # ConfigCat's `get-staleflags` in this contract's camelCase. ConfigCat
+    # declares no `default:` here and no bound on the tag ids: these are
+    # Confeature's. It declares no 401 or 403 either; they are declared as on
+    # every sibling. The enum parameters wrap their `$ref` in `allOf`, because
+    # some tools ignore a keyword beside a `$ref`.
+    get:
+      operationId: getStaleflags
+      summary: List Zombie (stale) flags for Product
+      description: >
+        The Product's Zombie (stale) flags: the Feature Flags and Settings
+        whose value nobody has changed for longer than `staleFlagAgeDays`.
+        Every parameter is optional. ConfigCat's public documentation leaves
+        the rules below open, so they are Confeature's.
+
+
+        Defaults: ConfigCat publishes none for this operation. Without a
+        parameter, Confeature reports every flag (`scope=all`) that is
+        unchanged for more than 14 days in at least one Environment
+        (`staleInAnyEnvironments`).
+
+
+        What is a change: a write that changes the served value, the targeting
+        rules, the percentage options or the attribute they use, for the flag
+        in that Environment.
+        Creating the flag or the Environment counts as the first one. Renaming
+        or tagging the flag, publishing, and editing a Segment or a
+        prerequisite flag it uses do not count. A flag changed exactly
+        `staleFlagAgeDays` days ago is not stale.
+
+
+        What is listed: `environments` holds the Product's Environments minus
+        the ignored ones, and each listed flag has one `settingValues` item for
+        each of them, stale or not. A Config with no listed flag is left out.
+        When no Environment is left, `configs` and `environments` are empty.
+        An ignored identifier that is unknown, deleted or of another Product
+        changes nothing. Environments and Configs are in their display order,
+        flags in the order of their Config's settings list, and tags by
+        `settingTagId`. The list is not paginated, as ConfigCat's.
+
+
+        `scope=watchedByMe` keeps the flags watched by the person the
+        credential acts for. A management token acts for no person, so it gets
+        an empty `configs`.
+
+
+        A management token needs both `setting:read` and `setting-value:read`:
+        the report dates the value of each flag in each Environment.
+
+
+        A large report spends a budget of its own and can also answer 429
+        `rate_limited`, with the same `Retry-After` header (see the
+        `RateLimited` response). This never answers 402.
+      tags: [Zombie (stale) flags]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The identifier of the Product.
+        - in: query
+          name: scope
+          required: false
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/StaleFlagReminderScope"
+            default: all
+          description: The scope of the report. Defaults to `all`, Confeature's choice.
+        - in: query
+          name: staleFlagAgeDays
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 7
+            maximum: 90
+            default: 14
+          description: >
+            The inactivity in days after a feature flag should be considered
+            stale. Defaults to 14, Confeature's choice.
+        - in: query
+          name: staleFlagStaleInEnvironmentsType
+          required: false
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/StaleFlagStaleInEnvironmentsType"
+            default: staleInAnyEnvironments
+          description: >
+            Consider a feature flag as stale if the feature flag is stale in
+            all/any of the environments. Defaults to `staleInAnyEnvironments`,
+            Confeature's choice.
+        - in: query
+          name: ignoredEnvironmentIds
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              format: uuid
+          description: >
+            Ignore environment identifiers from the report. Repeat the
+            parameter for each identifier; a comma-separated list is refused.
+        - in: query
+          name: ignoredTagIds
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: integer
+              format: int64
+              minimum: 1
+              maximum: 9007199254740991
+          description: >
+            Ignore feature flags from the report based on their tag
+            identifiers: a flag with at least one of them is left out. Repeat
+            the parameter for each identifier; a comma-separated list is
+            refused.
+      responses:
+        "200":
+          description: The Product's stale flags, as ConfigCat's `StaleFlagProductModel`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaleFlagProductModel"
+        "400":
+          description: >
+            The product id is not a UUID, or a query parameter is malformed or
+            out of bounds. The message names the parameter, never its value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: The token lacks setting:read or setting-value:read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            Product not found. A Product the caller may not access answers the
+            same body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
   /v1/configs/{configId}/environments/{environmentId}:
     get:
       operationId: getSdkKeys
@@ -8636,6 +8804,17 @@ components:
         from a burst of 200 tokens that refills by one per second. A search
         under 4 MiB is free. This is Confeature's own limit, the same for
         every plan.
+
+
+        The same answer covers the report of `getStaleflags`, with a separate
+        budget of the organization that has the Product, the same burst and
+        the same refill. The size of a report is its flags times its
+        Environments (at least one), plus the tags attached to its flags, plus
+        a tenth of the code-reference reports to look through, each counted
+        once for every flag of its Config. All flags and Environments of the Product count,
+        ignored or not. A size under 10,000 is free. Above, it costs one token
+        for each full 1,000, at most 200. This is Confeature's own limit, the
+        same for every plan.
       headers:
         Retry-After:
           required: true
@@ -10566,6 +10745,138 @@ components:
           maxLength: 1000
           nullable: true
           description: The content of the reference line.
+    StaleFlagReminderScope:
+      type: string
+      description: As ConfigCat's `StaleFlagReminderScope`.
+      enum:
+        - all
+        - watchedByMe
+    StaleFlagStaleInEnvironmentsType:
+      type: string
+      description: As ConfigCat's `StaleFlagStaleInEnvironmentsType`.
+      enum:
+        - staleInAnyEnvironments
+        - staleInAllEnvironments
+    StaleFlagProductModel:
+      type: object
+      description: As ConfigCat's `StaleFlagProductModel`. Every field is always present.
+      required: [configs, environments, name, productId]
+      properties:
+        productId:
+          type: string
+          format: uuid
+          description: Identifier of the Product.
+        name:
+          type: string
+          description: Name of the Product.
+        configs:
+          type: array
+          description: Configs that contain stale feature flags.
+          items:
+            $ref: "#/components/schemas/StaleFlagConfigModel"
+        environments:
+          type: array
+          description: The Product's Environments, without the ignored ones.
+          items:
+            $ref: "#/components/schemas/StaleFlagEnvironmentModel"
+    StaleFlagEnvironmentModel:
+      type: object
+      description: As ConfigCat's `StaleFlagEnvironmentModel`. Every field is always present.
+      required: [environmentId, name]
+      properties:
+        environmentId:
+          type: string
+          format: uuid
+          description: Identifier of the Environment.
+        name:
+          type: string
+          description: Name of the Environment.
+    StaleFlagConfigModel:
+      type: object
+      description: As ConfigCat's `StaleFlagConfigModel`. Every field is always present.
+      required: [configId, evaluationVersion, hasCodeReferences, name, settings]
+      properties:
+        configId:
+          type: string
+          format: uuid
+          description: Identifier of the Config.
+        name:
+          type: string
+          description: Name of the Config.
+        evaluationVersion:
+          $ref: "#/components/schemas/EvaluationVersion"
+        hasCodeReferences:
+          type: boolean
+          description: Config has code references uploaded.
+        settings:
+          type: array
+          description: Stale feature flags.
+          items:
+            $ref: "#/components/schemas/StaleFlagSettingModel"
+    StaleFlagSettingModel:
+      type: object
+      description: As ConfigCat's `StaleFlagSettingModel`. Every field is always present.
+      required: [hasCodeReferences, hint, key, name, settingId, settingValues, tags]
+      properties:
+        settingId:
+          type: integer
+          format: int32
+          description: Identifier of the Feature Flag or Setting.
+        name:
+          type: string
+          description: Name of the Feature Flag or Setting.
+        key:
+          type: string
+          description: Key of the Feature Flag or Setting.
+        hint:
+          type: string
+          nullable: true
+          description: Description of the Feature Flag or Setting.
+        hasCodeReferences:
+          type: boolean
+          description: Feature Flag or Setting has code references uploaded.
+        tags:
+          type: array
+          description: The tags' identifiers attached to the Feature Flag or Setting.
+          items:
+            $ref: "#/components/schemas/StaleFlagSettingTagModel"
+        settingValues:
+          type: array
+          description: Environment level feature flag stale data.
+          items:
+            $ref: "#/components/schemas/StaleFlagSettingValueModel"
+    StaleFlagSettingTagModel:
+      type: object
+      description: As ConfigCat's `StaleFlagSettingTagModel`. Every field is always present.
+      required: [settingTagId, tagId]
+      properties:
+        settingTagId:
+          type: integer
+          format: int64
+          description: Identifier of the assignment of the Tag to the setting.
+        tagId:
+          type: integer
+          format: int64
+          description: Identifier of the Tag.
+    StaleFlagSettingValueModel:
+      type: object
+      description: As ConfigCat's `StaleFlagSettingValueModel`. Every field is always present.
+      required: [environmentId, isStale, updatedAt]
+      properties:
+        environmentId:
+          type: string
+          format: uuid
+          description: Identifier of the Environment.
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            When the Feature Flag or Setting last changed in the Environment.
+            Null when that date is not known; `isStale` is then false.
+        isStale:
+          type: boolean
+          description: Is the feature flag considered stale in the environment.
     SettingDataV2Model:
       type: object
       description: >
@@ -12272,9 +12583,9 @@ components:
       type: object
       description: >
         A request refused because its organization's write budget is spent
-        (#934), or its budget for searching variation usages (see the
-        `RateLimited` response). One constant body, the same the CLI device
-        flow's per-IP limit answers.
+        (#934), or its budget for searching variation usages or for large
+        stale-flag reports (see the `RateLimited` response). One constant
+        body, the same the CLI device flow's per-IP limit answers.
       required: [error, message]
       properties:
         error:
@@ -14451,6 +14762,12 @@ tags:
       (`configcat scan --upload`) uploads, listed per Feature Flag or Setting
       and deleted per repository. Management plane only: nothing here enters
       the SDK eval wire (`config_v6` / `ConfigV6`).
+  - name: Zombie (stale) flags
+    description: >
+      ConfigCat's Zombie (stale) flags report: the Feature Flags and Settings
+      of a Product whose value nobody has changed for a given number of days.
+      Management plane only: nothing here enters the SDK eval wire
+      (`config_v6` / `ConfigV6`).
   - name: MCP Auth
     description: >
       Dashboard consent endpoints for the remote MCP server
