@@ -522,8 +522,8 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Invite one or more members
-     * @description Invite one or more members in a single call — ConfigCat's `InviteMembersRequest` (`emails[]` + `permissionGroupId`) and its `204 No Content` answer. With a `permissionGroupId`, whoever accepts is limited to that permission group from their first request. With `0`, or without the field, they reach the whole Organization. A limited account belongs to one Organization only, so only an address with no Confeature account can join a group: someone who has an account is invited alike, but cannot accept. An invitation without a group never replaces an unused one into a group, expired ones included: the request is a 400 `pending_group_invitation` until that invitation is deleted. Addresses are lower-cased and deduplicated; addresses that are already members of the Organization are left out. Every other address gets an invitation and an email holding a single-use link valid for 7 days; re-inviting an address replaces its pending invitation, and only the new link works. The invitation token is never returned to the caller. The answer does not depend on whether an address has a Confeature account: someone who has one signs in and accepts an invitation without a group. Only the seats the batch adds count against the plan's limit, so re-inviting a pending address at the limit is accepted. A failed send is not reported to the caller: if someone does not receive the email, invite them again. Inviting needs the `member:write` scope: a user's own credential carries every scope, so only a management token minted without it is refused. Any member of an Organization may invite into it, whatever their role, unless a permission group limits them, and except in the founder Organization, the one that runs the Confeature service itself, where only a platform operator may (see the `403`).
+     * Invite one or more members to the Organization (Confeature extension)
+     * @description Invite one or more members in a single call. ConfigCat has no path for an invitation to a whole Organization: its own operation, `inviteMember`, needs a Product and one of its permission groups. The body is close to ConfigCat's `InviteMembersRequest` (`emails[]` + `permissionGroupId`), and the answer is `204 No Content`. With a `permissionGroupId`, whoever accepts is limited to that permission group from their first request. With `0`, or without the field, they reach the whole Organization. A limited account belongs to one Organization only, so only an address with no Confeature account can join a group: someone who has an account is invited alike, but cannot accept. An invitation without a group never replaces an unused one into a group, expired ones included: the request is a 400 `pending_group_invitation` until that invitation is deleted. Addresses are lower-cased and deduplicated; addresses that are already members of the Organization are left out. Every other address gets an invitation and an email holding a single-use link valid for 7 days; re-inviting an address replaces its pending invitation, and only the new link works. The invitation token is never returned to the caller. The answer does not depend on whether an address has a Confeature account: someone who has one signs in and accepts an invitation without a group. Only the seats the batch adds count against the plan's limit, so re-inviting a pending address at the limit is accepted. A failed send is not reported to the caller: if someone does not receive the email, invite them again. Inviting needs the `member:write` scope: a user's own credential carries every scope, so only a management token minted without it is refused. Any member of an Organization may invite into it, whatever their role, unless a permission group limits them, and except in the founder Organization, the one that runs the Confeature service itself, where only a platform operator may (see the `403`).
      */
     post: operations["createInvite"];
     delete?: never;
@@ -671,8 +671,35 @@ export interface paths {
      */
     get: operations["listProducts"];
     put?: never;
-    /** Create a product */
+    /**
+     * Create a product in the active Organization (Confeature extension)
+     * @description Creates a Product in the Organization the caller acts in; a management token creates it in the founder Organization, the one that runs the Confeature service itself. ConfigCat's own operation names the Organization in its path: it is `createProductById`. The body and the answer are the same.
+     */
     post: operations["createProduct"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/organizations/{organizationId}/products": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create a product in an Organization
+     * @description Creates a Product in the Organization named by the path, ConfigCat's `create-product`. The caller must be a member of that Organization and meet its two-factor and sign-in rules. It does not have to be the Organization the caller acts in. A management token may name any Organization. The number of Products is limited by the plan of the Organization in the path.
+     *
+     *     When the new Product is not in the Organization the caller acts in, the same credential gets a 404 when it then adds a Config or an Environment to it, renames it or deletes it, until it acts in that Organization. A management token is not limited this way.
+     *
+     *     Two limits are narrower than ConfigCat's: `name` has at most 120 characters (ConfigCat: 1000), and a negative `order` is refused. `description` has at most 1000 characters, as ConfigCat's. Each of the three answers 400.
+     */
+    post: operations["createProductById"];
     delete?: never;
     options?: never;
     head?: never;
@@ -754,9 +781,11 @@ export interface paths {
      */
     get: operations["getSettingValue"];
     /**
-     * Set the per-environment value of a setting (Confeature extension)
+     * Set a setting's value in one environment (Confeature extension)
      * @description Sets the setting's value in one environment and makes it live there: no publish call is needed, and no other unpublished change ships with it. The response is 200 only once the value is in the environment's edge storage, where it is visible at once; other locations see it within 60 seconds (Workers KV propagation). A 503 means the value is saved but not live yet: retry the same request after Retry-After. A management token also needs config:publish.
      *     A full replace, as ConfigCat's replace-setting-value: only `value` is required, and a field that is not listed is reset, so on a Config V1 config `{"value": true}` deletes the rules and percentage items. On a Config V1 config (`evaluationVersion: v1`), `rolloutRules` and `rolloutPercentageItems` take ConfigCat's Config V1 targeting: a targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` (a segment of the setting's own product) and `segmentComparator`; the other kind's members are absent or null. Rules are evaluated in order, then the percentage items by the user's Identifier, then the value. They are stored as the Config V2 formula and served to SDKs through `config_v6.json` only. Comparison values are normalized on the way in: list items are trimmed and empty items dropped, `contains` and `doesNotContain` keep the whole value, a version is trimmed, and a number takes a decimal comma as a point; the response and later reads return the normalized text, and sending it again changes nothing. On a Config V2 config, non-empty `rolloutRules` or `rolloutPercentageItems` are refused (400, the message names the v2 value route); a write with neither is served. `settingType` is checked against the setting only when present. To change a part of the value, send a JSON Patch to updateSettingValueById. Rules over the organization's plan are refused as on the v2 value route, and nothing is written.
+     *
+     *     `reason` can be given in the query or in the body. When both are given the query is used. An empty one counts as absent, in either place.
      */
     put: operations["setSettingValue"];
     post?: never;
@@ -803,6 +832,75 @@ export interface paths {
     patch: operations["updateSettingValueById"];
     trace?: never;
   };
+  "/v1/settings/{settingKeyOrId}/value": {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Get a setting's value in the environment of an SDK key
+     * @description What getSettingValueById returns, for a setting of the config and in the environment that the `X-CONFIGCAT-SDKKEY` header names. The SDK key only names them: it gives no right, and the request needs its usual credential. Aligned with ConfigCat's get-setting-value-by-sdkkey.
+     */
+    get: operations["getSettingValueBySdkKey"];
+    /**
+     * Replace a setting's value in the environment of an SDK key
+     * @description A complete replace, by the rules of replaceSettingValueById, for a setting of the config and in the environment that the `X-CONFIGCAT-SDKKEY` header names. The SDK key gives no right: the request needs its usual credential, and a management token also needs config:publish. Aligned with ConfigCat's replace-setting-value-by-sdkkey.
+     */
+    put: operations["replaceSettingValueBySdkKey"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Update a setting's value in the environment of an SDK key with JSON Patch
+     * @description Applies an RFC 6902 JSON Patch by the rules of updateSettingValueById, for a setting of the config and in the environment that the `X-CONFIGCAT-SDKKEY` header names. A patch that changes nothing answers 204. The SDK key gives no right: the request needs its usual credential, and a management token also needs config:publish. Aligned with ConfigCat's update-setting-value-by-sdkkey.
+     */
+    patch: operations["updateSettingValueBySdkKey"];
+    trace?: never;
+  };
+  "/v1/configs/{configId}/environments/{environmentId}/values": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Config id (UUID). */
+        configId: string;
+        /** @description Environment id (UUID). */
+        environmentId: string;
+      };
+      cookie?: never;
+    };
+    /**
+     * Get every setting's value of a config in one environment
+     * @description Returns every setting's v1 value of one config in one environment. Each entry of `settingValues` is what getSettingValueById returns for that setting, without the config and environment envelope, which is given once. Entries are ordered as the config's settings list. Aligned with ConfigCat's get-setting-values.
+     *
+     *     Confeature's own rule: when one of the values has targeting that the v1 shape cannot carry, the whole read is refused (400), because a list without that setting would look complete. getSettingValuesV2 reads every value of a Config V2 config.
+     */
+    get: operations["getSettingValues"];
+    put?: never;
+    /**
+     * Replace the values of several settings in one environment
+     * @description Replaces the value of each setting named in `settingValues`, as replaceSettingValueById would: absent `rolloutRules` or `rolloutPercentageItems` are deleted. Every other setting is left untouched. All entries are written, or none. The answer holds only the settings of the request, in the order of the config's settings list; one that was deleted meanwhile is left out. The values go live together, with no publish call. A management token also needs config:publish. Aligned with ConfigCat's post-setting-values.
+     *
+     *     Confeature's own rules: 1 to 100 entries, each setting at most once. The new values and rules are at most 900,000 bytes in all, and those they replace, saved and served, at most 2,700,000. The predefined variations of these settings are at most 7 MiB in all, their ids, names and hints included. A list within these limits can still be refused (400) when its values also match large predefined variations: a write sends the database at most 8 MiB. Send fewer settings at a time.
+     *
+     *     The change note is the `reason` of the query. When another change to one of these settings comes first, the list is read and written once more: the last write wins, as with replaceSettingValueById.
+     */
+    post: operations["postSettingValues"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v2/configs/{configId}/environments/{environmentId}/values": {
     parameters: {
       query?: never;
@@ -821,7 +919,15 @@ export interface paths {
      */
     get: operations["getSettingValuesV2"];
     put?: never;
-    post?: never;
+    /**
+     * Replace the values of several settings in one environment (v2)
+     * @description Replaces the whole evaluation formula of each setting named in `updateFormulas`, as replaceSettingValueV2 would; every other setting is left untouched. All entries are written, or none. The answer holds only the settings of the request, in the order of the config's settings list; one that was deleted meanwhile is left out. The values go live together, with no publish call. A management token also needs config:publish. Aligned with ConfigCat's post-setting-values-v2.
+     *
+     *     The prerequisites of all entries are judged together, on the formulas the request leaves: two entries that need each other are refused, and a request can reverse a dependency.
+     *
+     *     Confeature's own rules: 1 to 100 entries, each setting at most once, and `latestVersionId` only with a single entry, since one version cannot describe several settings (400). The new formulas are at most 900,000 bytes in all, and those they replace, saved and served, at most 2,700,000. The predefined variations of these settings, and of the prerequisites that the new formulas name, are at most 7 MiB in all, their ids, names and hints included. A list within these limits can still be refused (400) when its values also match large predefined variations: a write sends the database at most 8 MiB. Send fewer settings at a time, or one setting by its own route, which has no limit on these variations.
+     */
+    post: operations["postSettingValuesV2"];
     delete?: never;
     options?: never;
     head?: never;
@@ -863,6 +969,40 @@ export interface paths {
      *     Confeature's own rules keep the two fields of a value in agreement. Writing a typed field, removing it or setting it to null clears the id beside it; a typed field that is already null can be set to null with no effect. Writing an id clears the typed field. Removing the id, or setting it to null, keeps the typed value. The last operation wins. An operation that writes a whole value object clears nothing, so an id and a typed field inside it must agree (400 otherwise).
      */
     patch: operations["updateSettingValueV2"];
+    trace?: never;
+  };
+  "/v2/settings/{settingKeyOrId}/value": {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Get a setting's value in the environment of an SDK key (v2)
+     * @description What getSettingValueV2 returns, for a setting of the config and in the environment that the `X-CONFIGCAT-SDKKEY` header names. The SDK key only names them: it gives no right, and the request needs its usual credential. Aligned with ConfigCat's get-setting-value-by-sdkkey-v2.
+     */
+    get: operations["getSettingValueBySdkKeyV2"];
+    /**
+     * Replace a setting's value in the environment of an SDK key (v2)
+     * @description A complete replace, by the rules of replaceSettingValueV2, for a setting of the config and in the environment that the `X-CONFIGCAT-SDKKEY` header names. The SDK key gives no right: the request needs its usual credential, and a management token also needs config:publish. Aligned with ConfigCat's replace-setting-value-by-sdkkey-v2.
+     */
+    put: operations["replaceSettingValueBySdkKeyV2"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Update a setting's value in the environment of an SDK key with JSON Patch (v2)
+     * @description Applies an RFC 6902 JSON Patch by the rules of updateSettingValueV2, for a setting of the config and in the environment that the `X-CONFIGCAT-SDKKEY` header names. A patch that changes nothing answers 204. The SDK key gives no right: the request needs its usual credential, and a management token also needs config:publish. Aligned with ConfigCat's update-setting-value-by-sdkkey-v2.
+     */
+    patch: operations["updateSettingValueBySdkKeyV2"];
     trace?: never;
   };
   "/v1/products/{productId}/segments": {
@@ -1604,6 +1744,32 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/products/{productId}/members/invite": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Invite members to a Product
+     * @description Invites people into one permission group of the Product, ConfigCat's `invite-member`. It can never give the whole Organization: that is `createInvite`, a Confeature extension. The Product must be in the Organization the caller acts in. A management token may name any Product, and invites into that Product's Organization.
+     *
+     *     Addresses are lower-cased and deduplicated. Each one gets an email with a single-use link valid for 7 days. The link is never returned. Whoever accepts is limited to the permission group from their first request. Only the seats the batch adds count against the plan of the Organization.
+     *
+     *     What a 200 does not promise. A current member of the Organization is skipped, and the answer does not say so. A person who already has a Confeature account is invited alike, but cannot accept: a limited account belongs to one Organization only. An address has one pending invitation in an Organization, so an invitation into a second Product replaces the first one, and only the new link works. A failed email is not reported.
+     *
+     *     One request has at most 20 addresses; ConfigCat states no limit. It needs the `member:write` scope, which only a management token can lack. Any member of the Organization may invite, whatever their role, unless a permission group limits them. In the founder Organization, the one that runs the Confeature service itself, only a platform operator may.
+     */
+    post: operations["inviteMember"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/organizations/{organizationId}/members/{userId}": {
     parameters: {
       query?: never;
@@ -1618,7 +1784,7 @@ export interface paths {
      * Delete Member from Organization
      * @description This endpoint removes a Member identified by the `userId` from the given Organization identified by the `organizationId` parameter. ConfigCat's `delete-organization-member`, in this contract's camelCase operationId convention. `userId` is a UUID here, where ConfigCat declares a plain string, because every Confeature user id is one (see `OrganizationMemberModel.userId`).
      *     The caller is an admin of this Organization, acting in it with any credential type, or a management token. Either needs the `member:write` scope. In the founder Organization, the one that runs the Confeature service itself, the caller must be a platform operator (see the `403`).
-     *     The removal is one atomic write and binds on the next request. In this Organization, the pending invitations the Member issued, and those addressed to their email (compared case-insensitively), are deleted. Another Organization's invitation to that email is not touched. If this was the Member's only Organization, their account is deleted too, which ends every session and credential they hold and lets their email be invited again. A Member of another Organization keeps the account and that Organization, and loses their sessions in this one. Removing a Member of the founder Organization also revokes the management tokens recorded as theirs, and deletes the pending invitations issued through any of those tokens, including one already revoked. A token records as its owner the user whose dashboard session minted it or, when a token minted it, that token's owner if it has one. A token from before owners were recorded has one only if its mint from a session is on record, so a token that a token minted back then has none, even when its parent does. A token with no recorded owner, which includes one seeded outside the API, is not revoked.
+     *     The removal is one atomic write and binds on the next request. In this Organization, the pending invitations the Member issued, and those addressed to their email (compared case-insensitively), are deleted. Another Organization's invitation to that email is not touched. If this was the Member's only Organization, their account is deleted too, which ends every session and credential they hold and lets their email be invited again. A Member of another Organization keeps the account and that Organization, and loses their sessions in this one. Removing a Member of the founder Organization also revokes the management tokens recorded as theirs, and deletes the pending invitations issued through any of those tokens, in every Organization, including through one already revoked. A token records as its owner the user whose dashboard session minted it or, when a token minted it, that token's owner if it has one. A token from before owners were recorded has one only if its mint from a session is on record, so a token that a token minted back then has none, even when its parent does. A token with no recorded owner, which includes one seeded outside the API, is not revoked.
      *     If the Organization's billing customer has the removed Member's email (compared case-insensitively), that email is replaced by the address of the Organization's oldest remaining admin, the one who joined it first. This runs asynchronously, normally within minutes of the removal, and is retried while the billing provider is unavailable. The removal's outcome and its response do not depend on the billing provider. Any other email on the billing customer stays, whoever set it. This does not cover extra billing recipients set in the billing provider's dashboard, or invoices already issued.
      */
     delete: operations["deleteOrganizationMember"];
@@ -1714,7 +1880,7 @@ export interface paths {
     };
     /**
      * Get usage and quota
-     * @description ConfigCat's `get-organization-usage-and-quota`: the Organization's usage against its plan, so a client copying settings in bulk reads how many it may still create with the credential that will create them (the pre-flight read). The ConfigCat fields are present and typed, and three of them diverge on purpose, because Confeature does not meter evaluation requests (its plans have unlimited evaluations): `millionRequestLimitPerMonth` and `networkTrafficGigaByteLimitPerMonth` are 2147483647, the int32 maximum, meaning unlimited in a field that cannot be null; `organizationStatistics`, `productStatistics` and `detailedStatistics` are always empty; `hasConnectedApplication` is always false. Plausible numbers would be worse than these. Confeature adds `plan`, `limits` and `usage`: the figures plan enforcement holds the Organization's creates to, with `null` meaning unlimited. For a product, the settings it may still create are `limits.flagsPerProduct` minus that product's `usage.flags` count; a concurrent create can still win the race, so a create past the limit is still refused with a 402. Reading this never counts against a limit and never answers 402. A dashboard session, a cli-token or a Public API credential reads only the organization it acts in; any other `organizationId` is the generic 404, the same as one that does not exist. A management token reads any Organization with the `product:read` scope, ConfigCat's per-product statistics permission; its creates land in the founder Organization, which plan limits do not hold, so the limits it reads for another Organization understate what it may create.
+     * @description ConfigCat's `get-organization-usage-and-quota`: the Organization's usage against its plan, so a client copying settings in bulk reads how many it may still create with the credential that will create them (the pre-flight read). The ConfigCat fields are present and typed, and three of them diverge on purpose, because Confeature does not meter evaluation requests (its plans have unlimited evaluations): `millionRequestLimitPerMonth` and `networkTrafficGigaByteLimitPerMonth` are 2147483647, the int32 maximum, meaning unlimited in a field that cannot be null; `organizationStatistics`, `productStatistics` and `detailedStatistics` are always empty; `hasConnectedApplication` is always false. Plausible numbers would be worse than these. Confeature adds `plan`, `limits` and `usage`: the figures plan enforcement holds the Organization's creates to, with `null` meaning unlimited. For a product, the settings it may still create are `limits.flagsPerProduct` minus that product's `usage.flags` count; a concurrent create can still win the race, so a create past the limit is still refused with a 402. Reading this never counts against a limit and never answers 402. A dashboard session, a cli-token or a Public API credential reads only the organization it acts in; any other `organizationId` is the generic 404, the same as one that does not exist. A management token reads any Organization with the `product:read` scope, ConfigCat's per-product statistics permission; its `createProduct` and `createInvite` write in the founder Organization, which plan limits do not hold. Its `createProductById`, `inviteMember` and `createSegment` are held to the limits of the Organization they write in, those read here. The Environments, settings and targeting rules it writes in a Product belong to the Organization of that Product but are not held to its plan, so for them these limits understate what it may create.
      */
     get: operations["getOrganizationUsageAndQuota"];
     put?: never;
@@ -2341,7 +2507,7 @@ export interface components {
       error: string;
       message?: string;
     };
-    /** @description Request to invite one or more members in a single call — mirrors ConfigCat's `InviteMembersRequest`. Whether an address has an account is never checked here: every address that is not already a member of the Organization is invited and emailed alike. */
+    /** @description The body of `createInvite`. ConfigCat's model of this name requires a permission group: `inviteMember` takes that one, as `InviteProductMembersRequest`. Whether an address has an account is never checked here: every address that is not already a member of the Organization is invited and emailed alike. */
     InviteMembersRequest: {
       /** @description Non-empty array of invitee email addresses, capped at 20 per request. Each address is lower-cased server-side before storage and mints its own invitation row, its own one-time token, and its own 7-day expiry. The per-entry bounds match the address bounds Confeature applies elsewhere. The 20-item cap keeps the batch within D1's 100-statement `batch()` limit and SQLite's bound-variable ceiling, so an oversized batch fails fast with a clean 400. */
       emails: string[];
@@ -2351,7 +2517,14 @@ export interface components {
        */
       permissionGroupId: number;
     };
-    /** @description Confeature addition (#1170). The 429 of POST /v1/users/invite: `rate_limited` is the Organization's write budget (the `RateLimited` body); `invite_mail_limit` is the recipient budget, one constant body whoever the addresses are. Both send `Retry-After`. */
+    /** @description The body of `inviteMember`. It is ConfigCat's `InviteMembersRequest`, a name that our own `createInvite` already uses for a body where the permission group is optional. */
+    InviteProductMembersRequest: {
+      /** @description The addresses to invite, at most 20 in one request. */
+      emails: string[];
+      /** @description The permission group they join, one of the Product's. */
+      permissionGroupId: number;
+    };
+    /** @description Confeature addition (#1170). The 429 of the two invite operations: `rate_limited` is the Organization's write budget (the `RateLimited` body); `invite_mail_limit` is the recipient budget, one constant body whoever the addresses are. Both send `Retry-After`. */
     InviteRateLimited: {
       /** @enum {string} */
       error: "rate_limited" | "invite_mail_limit";
@@ -3350,6 +3523,24 @@ export interface components {
       /** @description The user attribute percentage options bucket on, for every rule of this formula: 1 to 1000 characters, an empty string is refused. Null or omitted is `Identifier`. */
       percentageEvaluationAttribute?: string | null;
     };
+    /** @description One entry of a v2 bulk write, as ConfigCat's `UpdateEvaluationFormulaWithIdModel`: `UpdateEvaluationFormulaModel` and the setting it is for. Unlike ConfigCat's schema, `settingId` is required: an entry without it names no setting. */
+    UpdateEvaluationFormulaWithIdModel: {
+      /**
+       * Format: int32
+       * @description The identifier of the Feature Flag or Setting.
+       */
+      settingId: number;
+      defaultValue: components["schemas"]["UpdateValueModel"];
+      /** @description The ordered targeting rules. Null or omitted means none. */
+      targetingRules?: components["schemas"]["UpdateTargetingRuleModel"][] | null;
+      /** @description As `UpdateEvaluationFormulaModel.percentageEvaluationAttribute`. */
+      percentageEvaluationAttribute?: string | null;
+    };
+    /** @description The body of a v2 bulk write, as ConfigCat's `UpdateEvaluationFormulasModel`. Unlike ConfigCat's schema, `updateFormulas` is required and bounded. */
+    UpdateEvaluationFormulasModel: {
+      /** @description The formulas to replace, each setting at most once. */
+      updateFormulas: components["schemas"]["UpdateEvaluationFormulaWithIdModel"][];
+    };
     /**
      * @description ConfigCat's `UserComparator`, in its order; every value is accepted. `semVerLess` … `semVerGreaterOrEquals`, `sensitiveTextEquals`, `sensitiveTextDoesNotEqual`, `textEquals` and `textDoesNotEqual` take a `stringValue`; the `number…` comparators and `dateTimeBefore` / `dateTimeAfter` (Unix seconds) take a `doubleValue`; every other one takes a `listValue`.
      * @enum {string}
@@ -3660,13 +3851,13 @@ export interface components {
       /** Format: int32 */
       changeRequestCount: number;
     };
-    /** @description Every setting's value of one config in one environment, as ConfigCat's `ConfigSettingFormulasModel` (get-setting-values-v2). Approvals are not supported, so `approveRequired` and `canBypassApproval` are false. */
+    /** @description Every setting's value of one config in one environment, as ConfigCat's `ConfigSettingFormulasModel` (get-setting-values-v2). The answer of postSettingValuesV2 holds only the settings of its request. Approvals are not supported, so `approveRequired` and `canBypassApproval` are false. */
     ConfigSettingFormulasModel: {
       config: components["schemas"]["ConfigModel"];
       environment: components["schemas"]["EnvironmentModel"];
       /** @description True when the caller cannot write values here. */
       readOnly: boolean;
-      /** @description Every setting's formula, in the config's settings-list order. */
+      /** @description The settings' formulas, in the config's settings-list order. */
       settingFormulas: components["schemas"]["ConfigSettingFormulaModel"][];
       featureFlagLimitations: components["schemas"]["FeatureFlagLimitations"];
       approveRequired: boolean;
@@ -3816,7 +4007,7 @@ export interface components {
       /** @enum {string} */
       message: "too many requests";
     };
-    /** @description A value write that was saved but did not reach the edge (#879). One constant body for every cause; the v1 value PUT also answers it when it lost a race and wrote nothing. */
+    /** @description A value write that was saved but did not reach the edge (#879). One constant body for every cause; the v1 value PUT and postSettingValues also answer it when they lost a race and wrote nothing. */
     ValueNotLive: {
       /** @enum {string} */
       error: "not_live";
@@ -3896,6 +4087,36 @@ export interface components {
       readOnly: boolean;
       featureFlagLimitations: components["schemas"]["FeatureFlagLimitations"];
     };
+    /** @description One setting's v1 value in one environment, as ConfigCat's `ConfigSettingValueModel` (an entry of get-setting-values): the fields of `SettingValueModel` without its config and environment envelope. */
+    ConfigSettingValueModel: {
+      setting: components["schemas"]["SettingDataModel"];
+      /** Format: date-time */
+      updatedAt: string | null;
+      /** @description Null in the cases `SettingFormulaModel.lastUpdaterUserEmail` lists. */
+      lastUpdaterUserEmail: string | null;
+      /** @description Null exactly when `lastUpdaterUserEmail` is. */
+      lastUpdaterUserFullName: string | null;
+      /** @description Always empty. */
+      integrationLinks: components["schemas"]["IntegrationLinkModel"][];
+      /** @description The tags attached to the Feature Flag or Setting, by assignment order. */
+      settingTags: components["schemas"]["SettingTagModel"][];
+      /** @description The Config V1 targeting rules, in evaluation order. Empty on a Config V2 config. */
+      rolloutRules: components["schemas"]["RolloutRuleModel"][];
+      /** @description The Config V1 percentage items. Empty on a Config V2 config. */
+      rolloutPercentageItems: components["schemas"]["RolloutPercentageItemModel"][];
+      /** @description The value served when no rule or percentage item applies. */
+      value: boolean | string | number;
+    };
+    /** @description Every setting's v1 value of one config in one environment, as ConfigCat's `ConfigSettingValuesModel` (get-setting-values). The answer of postSettingValues holds only the settings of its request. */
+    ConfigSettingValuesModel: {
+      config: components["schemas"]["ConfigModel"];
+      environment: components["schemas"]["EnvironmentModel"];
+      /** @description True when the caller cannot write values here. */
+      readOnly: boolean;
+      /** @description The settings' values, in the config's settings-list order. */
+      settingValues: components["schemas"]["ConfigSettingValueModel"][];
+      featureFlagLimitations: components["schemas"]["FeatureFlagLimitations"];
+    };
     /** @description The v1 value PUT body, ConfigCat's `UpdateSettingValueModel`: a full replace, so an omitted `rolloutRules` or `rolloutPercentageItems` resets them. Rules and percentage items are accepted on Config V1 configs only. */
     UpdateSettingValueModel: {
       /** @description The per-environment value. Its JSON type MUST respect the setting's type — a boolean for `boolean`, a string for `string`, an integer for `int`, any finite number for `double`. On a setting with predefined variations it must match one of them, and so must the value of each rule and percentage item, with the exceptions stated in `updatePredefinedVariations`. This route takes no variation id, as ConfigCat's. */
@@ -3908,6 +4129,25 @@ export interface components {
       settingType?: components["schemas"]["SettingType"];
       /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
       reason?: string;
+    };
+    /** @description One entry of a v1 bulk write, as ConfigCat's `UpdateSettingValueWithSettingIdModel`. Unlike ConfigCat's schema, `settingId` is required: an entry without it names no setting. */
+    UpdateSettingValueWithSettingIdModel: {
+      /**
+       * Format: int32
+       * @description The identifier of the Feature Flag or Setting.
+       */
+      settingId: number;
+      /** @description As `UpdateSettingValueModel.value`. */
+      value: boolean | string | number;
+      /** @description As `UpdateSettingValueModel.rolloutRules`. */
+      rolloutRules?: components["schemas"]["UpdateRolloutRuleModel"][] | null;
+      /** @description As `UpdateSettingValueModel.rolloutPercentageItems`. */
+      rolloutPercentageItems?: components["schemas"]["UpdateRolloutPercentageItemModel"][] | null;
+    };
+    /** @description The body of a v1 bulk write, as ConfigCat's `UpdateSettingValuesWithIdModel`. Unlike ConfigCat's schema, `settingValues` is required and bounded. */
+    UpdateSettingValuesWithIdModel: {
+      /** @description The values to replace, each setting at most once. */
+      settingValues: components["schemas"]["UpdateSettingValueWithSettingIdModel"][];
     };
     /** @description A Config V1 targeting rule, ConfigCat's `RolloutRuleModel`: all six members are present, and the other kind's members are null. A targeting rule carries `comparisonAttribute`, `comparator` and `comparisonValue`; a segment rule carries `segmentComparator` and `segmentId`. */
     RolloutRuleModel: {
@@ -5024,7 +5264,7 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
-    /** @description Setting or environment not found. An unknown id and one the caller may not see answer the same body. */
+    /** @description Setting or environment not found. An unknown id and one the caller may not see answer the same body. On the routes by SDK key, also one answer for every SDK key that cannot be used: unknown, malformed, deleted, or of an environment the caller may not see. It does not say which, nor that a key exists. */
     ValueNotFound: {
       headers: {
         [name: string]: unknown;
@@ -5033,7 +5273,16 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
-    /** @description An id in the path is not valid; environment and setting do not share a product; or the value has targeting that the v1 shape cannot carry: on a Config V2 config the message names the v2 route. */
+    /** @description Config, environment or setting not found. The message says which, except to a member limited to a permission group, who gets one message for a config and for an environment. An unknown one and one the caller may not see answer the same body, and so do an environment outside the config's product and a setting outside the config. The message does not say which setting of the request it is. */
+    ConfigValuesNotFound: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description An id in the path is not valid; environment and setting do not share a product; or the value has targeting that the v1 shape cannot carry: on a Config V2 config the message names the v2 route. On getSettingValueBySdkKey, also a missing or empty `X-CONFIGCAT-SDKKEY` header. */
     V1ValueReadBadRequest: {
       headers: {
         [name: string]: unknown;
@@ -5053,7 +5302,18 @@ export interface components {
         "application/json": components["schemas"]["ValueNotLive"];
       };
     };
-    /** @description Invalid request, for the reasons `setSettingValue` lists: a value that does not fit the setting's type or none of its predefined variations, an invalid rule or percentage item, Config V1 rules on a Config V2 config, or a value whose targeting this shape would wipe (the message names the v2 route). Also an invalid JSON Patch, or a missing required reason (`reason_required`). The message names the field, never its value. Nothing is written. Also `bad_request` when the change note (reason) is over 1000 characters. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
+    /** @description All the values are saved but not live yet; or the write lost a race with other changes to these settings and nothing was written. The body is the same in both cases. Retry the same request after Retry-After. A Retry-After of 600 means that nothing was saved. */
+    V1ValuesNotLive: {
+      headers: {
+        /** @description Seconds to wait before retrying. */
+        "Retry-After"?: number;
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ValueNotLive"];
+      };
+    };
+    /** @description Invalid request, for the reasons `setSettingValue` lists: a value that does not fit the setting's type or none of its predefined variations, an invalid rule or percentage item, Config V1 rules on a Config V2 config, or a value whose targeting this shape would wipe (the message names the v2 route). Also an invalid JSON Patch, or a missing required reason (`reason_required`). The message names the field, never its value. Nothing is written. On the routes by SDK key, also a missing or empty `X-CONFIGCAT-SDKKEY` header. On postSettingValues, also a list that is empty, longer than 100 entries, over a size limit of the operation or that names a setting twice. A refusal about one entry names it by its position, as `/settingValues/3/rolloutRules/0/value`. Also `bad_request` when the change note (reason) is over 1000 characters. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
     V1ValueWriteBadRequest: {
       headers: {
         [name: string]: unknown;
@@ -5135,7 +5395,7 @@ export interface components {
         "application/xml": string;
       };
     };
-    /** @description Invalid request: a value that does not respect the setting's type or bounds, more than one typed field, a `predefinedVariationId` that is not a variation of the setting (of the prerequisite, for its comparison value) or that disagrees with the typed field beside it, a typed value that matches none of the setting's predefined variations, unless the setting is boolean or its stored value already holds it (see `updatePredefinedVariations`), a targeting rule that breaks a formula invariant or a limit of `featureFlagLimitations` (the message names the field, never the value), a comparison value of the wrong kind for its comparator, an empty list, a semantic version no SDK can parse, a number that is not finite, percentage options that break a rule of `percentageOptions` (integers 0 to 100 summing to 100, exactly two for a boolean setting), a prerequisite flag condition on the setting itself, on a setting that is not in this config (missing or another config's, one message), with a value of another type than its prerequisite's, or that would form a cycle of prerequisites, a segment condition on a segment that is not in this product (missing or another product's, one message), an invalid JSON Patch, a formula larger than 900000 bytes (a variation id counts as the value it names), a missing required reason, environment and setting in different products, or a config whose evaluationVersion is not v2. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
+    /** @description Invalid request: a value that does not respect the setting's type or bounds, more than one typed field, a `predefinedVariationId` that is not a variation of the setting (of the prerequisite, for its comparison value) or that disagrees with the typed field beside it, a typed value that matches none of the setting's predefined variations, unless the setting is boolean or its stored value already holds it (see `updatePredefinedVariations`), a targeting rule that breaks a formula invariant or a limit of `featureFlagLimitations` (the message names the field, never the value), a comparison value of the wrong kind for its comparator, an empty list, a semantic version no SDK can parse, a number that is not finite, percentage options that break a rule of `percentageOptions` (integers 0 to 100 summing to 100, exactly two for a boolean setting), a prerequisite flag condition on the setting itself, on a setting that is not in this config (missing or another config's, one message), with a value of another type than its prerequisite's, or that would form a cycle of prerequisites, a segment condition on a segment that is not in this product (missing or another product's, one message), an invalid JSON Patch, a formula larger than 900000 bytes (a variation id counts as the value it names), a missing required reason, environment and setting in different products, or a config whose evaluationVersion is not v2. Also a write that adds a prerequisite flag condition, when more than 25,000 prerequisites of other settings can be reached from the prerequisites it leaves in this environment: too many settings depend on each other there to look for a cycle. This is Confeature's own limit. A write that adds no prerequisite is not held to it, so such a flag can still be turned on or off. On the routes by SDK key, also a missing or empty `X-CONFIGCAT-SDKKEY` header. On postSettingValuesV2, also a list that is empty, longer than 100 entries, over a size limit of the operation or that names a setting twice, and `latestVersionId` with more than one entry. A refusal about one entry names it by its position, as `/updateFormulas/3/targetingRules/0/value`. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
     ValueWriteBadRequest: {
       headers: {
         [name: string]: unknown;
@@ -5144,7 +5404,7 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
-    /** @description The stored value changed since `latestVersionId` (or since this request read it), or a predefined variation this write relied on was changed or removed meanwhile. The second case, like the first, can happen without `latestVersionId`. Nothing was written; read the value again and retry. */
+    /** @description The stored value changed since `latestVersionId` (or since this request read it), or the setting's JSON mode or a predefined variation this write relied on was changed or removed meanwhile. Also, for a write that adds a prerequisite flag condition, when the prerequisites of other settings that it depends on changed meanwhile, and either changed again during a second try or the write budget did not cover that try. Only the first case changes the `lastVersionId` of the value, and each can happen without `latestVersionId`. In a list, one such change refuses every entry. Nothing was written; read the value again and retry. */
     ValueWriteConflict: {
       headers: {
         [name: string]: unknown;
@@ -5155,6 +5415,17 @@ export interface components {
     };
     /** @description The value is saved but not live yet. After Retry-After, PATCH an empty patch (`[]`), without `latestVersionId` and with the change note when one is required: it makes the value live and changes nothing. The same request sent again also makes it live, but replaces any change made meanwhile, or answers 409 when it has a `latestVersionId`. A Retry-After of 600 means that nothing was saved: send the same request again after it. */
     ValueNotLive: {
+      headers: {
+        /** @description Seconds to wait before retrying. */
+        "Retry-After"?: number;
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ValueNotLive"];
+      };
+    };
+    /** @description All the values are saved but not live yet. After Retry-After, send the same request again without `latestVersionId`: it makes them live, but replaces any change made to these settings meanwhile. To replace nothing, PATCH an empty patch (`[]`) to the value of any one setting of the config in this environment (updateSettingValueV2), with the change note when one is required: it makes the whole environment live. A Retry-After of 600 means that nothing was saved: send the same request again after it. */
+    ValuesNotLive: {
       headers: {
         /** @description Seconds to wait before retrying. */
         "Retry-After"?: number;
@@ -5178,6 +5449,8 @@ export interface components {
     /**
      * @description Too many management writes for this organization (#934). Each organization may make a burst of 200 writes, then one per second; every principal of the organization (session, management token, CLI or MCP token) spends the same budget. Nothing was written: retry after Retry-After seconds. Reads do not spend this budget.
      *
+     *     A value write costs one token of this budget, and more when it is large. It adds one token for each full 10 settings in the request, at most 10; one for each full 65,536 bytes of values and targeting rules, the old ones it reads and the new ones, at most 54; and one for each started 2,500 prerequisites it reads to look for a cycle, at most 10. A write of one setting that keeps its targeting rules and its percentage attribute costs one token at any size, so a flag can always be turned off. When the budget holds less than the price, the write is refused and spends nothing: Retry-After says when the same request is covered. When another change comes first, the api may try the write a second time, which costs the added tokens again. When the budget does not cover that second try, the answer is not a 429 but the one of a write that lost its race: 409, or 503 on a v1 PUT or list. Nothing was written, and the first try stays paid. A full budget covers any value write. This is Confeature's own rule, the same for every plan.
+     *
      *     The same answer covers the search for the usages of predefined variations, made by `getPredefinedVariations` and by an `updatePredefinedVariations` that deletes a variation or changes its value. It spends a separate budget of the organization: one token for each full 4 MiB of values and targeting rules to search, at most 200, from a burst of 200 tokens that refills by one per second. A search under 4 MiB is free. This is Confeature's own limit, the same for every plan.
      *
      *     The same answer covers the report of `getStaleflags`, with a separate budget of the organization that has the Product, the same burst and the same refill. The size of a report is its flags times its Environments (at least one), plus the tags attached to its flags, plus a tenth of the code-reference reports to look through, each counted once for every flag of its Config. All flags and Environments of the Product count, ignored or not. A size under 10,000 is free. Above, it costs one token for each full 1,000, at most 200. This is Confeature's own limit, the same for every plan.
@@ -5198,6 +5471,10 @@ export interface components {
     ConfigIfNoneMatch: string;
     /** @description The SDK's name and version, as every ConfigCat-compatible SDK sends it. Informational: it feeds the server-side deprecation signal and never changes the response. */
     ConfigSdkVersion: string;
+    /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+    ConfigCatSdkKey: string;
+    /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+    SettingKeyOrId: string;
     /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
     ValueWriteReason: string;
     /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
@@ -6736,6 +7013,80 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
+      /** @description The Organization was deleted while the request ran. Nothing was created. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+    };
+  };
+  createProductById: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The identifier of the Organization. */
+        organizationId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateProductRequest"];
+      };
+    };
+    responses: {
+      /** @description Product created. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProductModel"];
+        };
+      };
+      /** @description Invalid path or request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Token lacks the required scope. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The Organization does not exist, or the caller is not a member of it or does not meet its two-factor or sign-in rules: one same body. Nothing was created. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       429: components["responses"]["RateLimited"];
     };
   };
@@ -7283,7 +7634,10 @@ export interface operations {
   };
   setSettingValue: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
       header?: never;
       path: {
         /** @description Environment id (UUID). */
@@ -7545,6 +7899,295 @@ export interface operations {
       503: components["responses"]["ValuePatchNotLive"];
     };
   };
+  getSettingValueBySdkKey: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The setting's value data. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueModel"];
+        };
+      };
+      400: components["responses"]["V1ValueReadBadRequest"];
+      /** @description Missing or invalid credentials. An SDK key is not one. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Token lacks the required scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      404: components["responses"]["ValueNotFound"];
+      429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  replaceSettingValueBySdkKey: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateSettingValueModel"];
+      };
+    };
+    responses: {
+      /** @description The value was replaced and is live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueModel"];
+        };
+      };
+      400: components["responses"]["V1ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. An SDK key is not one. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ValueNotFound"];
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["V1ValueNotLive"];
+    };
+  };
+  updateSettingValueBySdkKey: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["JsonPatchOperation"][];
+      };
+    };
+    responses: {
+      /** @description The patch was applied and the value is live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueModel"];
+        };
+      };
+      /** @description The patch changed nothing. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["V1ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. An SDK key is not one. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ValueNotFound"];
+      /** @description `conflict`: the value changed while the patch was applied, or the setting's JSON mode or a predefined variation this write relied on did. The patch is not applied again. Nothing is written. Read the value again and rebuild the patch. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["ValuePatchNotLive"];
+    };
+  };
+  getSettingValues: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Config id (UUID). */
+        configId: string;
+        /** @description Environment id (UUID). */
+        environmentId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Every setting's value data in this environment. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConfigSettingValuesModel"];
+        };
+      };
+      /** @description An id in the path is not valid; or a setting's value has targeting that the v1 shape cannot carry. The message names the first such setting and, on a Config V2 config, the v2 route of its value. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Token lacks the required scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      404: components["responses"]["ConfigValuesNotFound"];
+      429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  postSettingValues: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: never;
+      path: {
+        /** @description Config id (UUID). */
+        configId: string;
+        /** @description Environment id (UUID). */
+        environmentId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateSettingValuesWithIdModel"];
+      };
+    };
+    responses: {
+      /** @description The values were replaced and are live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConfigSettingValuesModel"];
+        };
+      };
+      400: components["responses"]["V1ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ConfigValuesNotFound"];
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["V1ValuesNotLive"];
+    };
+  };
   getSettingValuesV2: {
     parameters: {
       query?: never;
@@ -7606,6 +8249,67 @@ export interface operations {
         };
       };
       429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  postSettingValuesV2: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+        /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
+        bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
+        /** @description The `lastVersionId` the client last read. When it no longer matches the stored value, the write is refused with 409 and nothing changes. */
+        latestVersionId?: components["parameters"]["ValueWriteLatestVersionId"];
+      };
+      header?: never;
+      path: {
+        /** @description Config id (UUID). */
+        configId: string;
+        /** @description Environment id (UUID). */
+        environmentId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateEvaluationFormulasModel"];
+      };
+    };
+    responses: {
+      /** @description The values were replaced and are live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConfigSettingFormulasModel"];
+        };
+      };
+      400: components["responses"]["ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ConfigValuesNotFound"];
+      409: components["responses"]["ValueWriteConflict"];
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["ValuesNotLive"];
     };
   };
   getSettingValueV2: {
@@ -7818,6 +8522,193 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
+      409: components["responses"]["ValueWriteConflict"];
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["ValuePatchNotLive"];
+    };
+  };
+  getSettingValueBySdkKeyV2: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The setting's value data. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingFormulaModel"];
+        };
+      };
+      /** @description The `X-CONFIGCAT-SDKKEY` header is missing or empty, or the config's evaluationVersion is not v2. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid credentials. An SDK key is not one. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Token lacks the required scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      404: components["responses"]["ValueNotFound"];
+      429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  replaceSettingValueBySdkKeyV2: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+        /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
+        bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
+        /** @description The `lastVersionId` the client last read. When it no longer matches the stored value, the write is refused with 409 and nothing changes. */
+        latestVersionId?: components["parameters"]["ValueWriteLatestVersionId"];
+      };
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateEvaluationFormulaModel"];
+      };
+    };
+    responses: {
+      /** @description The value was replaced and is live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingFormulaModel"];
+        };
+      };
+      400: components["responses"]["ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. An SDK key is not one. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ValueNotFound"];
+      409: components["responses"]["ValueWriteConflict"];
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["ValueNotLive"];
+    };
+  };
+  updateSettingValueBySdkKeyV2: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+        /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
+        bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
+        /** @description The `lastVersionId` the client last read. When it no longer matches the stored value, the write is refused with 409 and nothing changes. */
+        latestVersionId?: components["parameters"]["ValueWriteLatestVersionId"];
+      };
+      header?: {
+        /** @description The SDK key that names the config and the environment. It is not a credential: the request still needs one. Optional in the schema, as in ConfigCat's, but a request without it is refused (400). */
+        "X-CONFIGCAT-SDKKEY"?: components["parameters"]["ConfigCatSdkKey"];
+      };
+      path: {
+        /** @description The key or the id of the setting, in the config of the SDK key. A key wins over an id: a setting whose key is this text is used first, and only without one, the setting that has this id. So a new setting whose key is a number takes over the calls that used this number as an id. This is Confeature's own rule. */
+        settingKeyOrId: components["parameters"]["SettingKeyOrId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["JsonPatchOperation"][];
+      };
+    };
+    responses: {
+      /** @description The patch was applied and the value is live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingFormulaModel"];
+        };
+      };
+      /** @description The patch changed nothing. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. An SDK key is not one. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ValueNotFound"];
       409: components["responses"]["ValueWriteConflict"];
       /** @description The request body is larger than 1 MiB. */
       413: {
@@ -10916,6 +11807,78 @@ export interface operations {
         };
       };
       429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  inviteMember: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The identifier of the Product. */
+        productId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InviteProductMembersRequest"];
+      };
+    };
+    responses: {
+      /** @description The invitations are created and their emails are on their way. No body. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Invalid path or body: no address or more than 20, a malformed address, a missing `permissionGroupId`, or a field this model does not have. Also a `permissionGroupId` that is not a permission group of this Product: an unknown one, one of another Product and one of another Organization get the same body. No invitation is created and no email is sent. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description No valid credential presented. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AuthError"];
+        };
+      };
+      /** @description `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the Product is in the founder Organization and the caller is not a platform operator. ConfigCat's swagger lists no `403` on `invite-member`. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The Product does not exist, or it is in an Organization the caller does not act in: one same body. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description `rate_limited` or `invite_mail_limit`, as on `createInvite`. Nothing is created or sent. Wait `Retry-After` seconds. */
+      429: {
+        headers: {
+          "Retry-After": number;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteRateLimited"];
+        };
+      };
     };
   };
   deleteOrganizationMember: {

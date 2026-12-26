@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Confeature API
-  version: 0.24.0
+  version: 0.25.0
   description: >
     Confeature's API. This file is the single source of truth — every Worker
     and every SDK imports types generated from this document.
@@ -9,22 +9,33 @@ info:
     The resource hierarchy mirrors ConfigCat's public API: a
     Product owns one or more Configs and one or more Environments. Each
     Config owns one or more Settings. SDK keys hang off a (Config,
-    Environment) pair. Setting values can be overridden per environment;
-    when no override exists, the setting's default value applies.
+    Environment) pair.
 
-    Two deliberate divergences from ConfigCat are documented inline in this
-    file:
-      1. A setting can also be addressed by (configId, key): our keys are
-         immutable, so the URL is stable. These routes, and the v1
-         per-environment value routes by (configId, key), are a Confeature
-         extension. ConfigCat's own routes by numeric settingId are served
-         beside them: the setting (/v1/settings/{settingId}) and its values,
-         v1 and v2 (/v1/environments/{environmentId}/settings/{settingId}/value
-         and the same path under /v2).
+    A Setting carries identity only: its key, name, hint, type, order and tags.
+    It has no value of its own, but it can restrict its values: strings that
+    must be JSON, or predefined variations to choose from. In each Environment
+    of its Product it has one value: a default value, targeting rules and a
+    percentage evaluation attribute. That value is read and written through the
+    value routes.
+
+    Confeature adds operations to ConfigCat's API, and differs from it in
+    places, on purpose. A summary that ends with "(Confeature extension)" marks
+    an operation of ours beside ConfigCat's, or on its resources by another
+    path. An operation without this mark is not always ConfigCat's. The main
+    cases:
+      1. ConfigCat's routes by settingId for a setting and for its value, v1 and
+         v2, are served. The (configId, key) routes are kept beside them: our
+         keys are immutable, so the URL is stable.
       2. POST /v1/configs/{configId}/publish is kept, deprecated, so existing
          callers keep working. Setting-value, flag-create and flag-delete
          writes go live on their own: the endpoint copies nothing and only
          re-projects the snapshots the config already has.
+      3. POST /v1/products creates in the Organization the caller acts in,
+         beside POST /v1/organizations/{organizationId}/products.
+      4. POST /v1/users/invite can invite to the whole Organization, beside
+         POST /v1/products/{productId}/members/invite.
+      5. A v1 value PUT, on any of its routes, also accepts `reason` in its body.
+         When the query has one too, the query wins.
 
     Confeature retains audit entries for 35 rolling days. This uniform window
     and a 64 MiB logical audit quota per organization are Confeature-specific.
@@ -64,13 +75,14 @@ info:
          GET /v1/settings/{settingId}.
       3. In an environment the group gives `readOnly` or `full`:
          GET /v1/environments/{environmentId}, and reading setting values, v1
-         and v2.
+         and v2, one, by ids or by SDK key, or the list of a config.
       4. In an environment the group gives `full`: writing setting values, v1
-         and v2. With `readOnly`, a write answers the same 403.
+         and v2, one, by ids or by SDK key, or a list. With `readOnly`, a write
+         answers the same 403.
 
     The products and environments lists leave out what the group does not
     grant. An id in the path that the group does not grant answers the same
-    404 `not_found` as an unknown id.
+    404 `not_found` as an unknown id, and so does an SDK key.
   contact:
     name: MakerLabs
     url: https://confeature.io
@@ -1492,11 +1504,14 @@ paths:
   /v1/users/invite:
     post:
       operationId: createInvite
-      summary: Invite one or more members
+      summary: Invite one or more members to the Organization (Confeature extension)
       description: >
-        Invite one or more members in a single call — ConfigCat's
-        `InviteMembersRequest` (`emails[]` + `permissionGroupId`) and its
-        `204 No Content` answer. With a `permissionGroupId`, whoever accepts
+        Invite one or more members in a single call. ConfigCat has no path for
+        an invitation to a whole Organization: its own operation,
+        `inviteMember`, needs a Product and one of its permission groups. The
+        body is close to ConfigCat's `InviteMembersRequest` (`emails[]` +
+        `permissionGroupId`), and the answer is `204 No Content`.
+        With a `permissionGroupId`, whoever accepts
         is limited to that permission group from their first request. With
         `0`, or without the field, they reach the whole Organization. A
         limited account belongs to one Organization only, so only an address
@@ -1878,7 +1893,13 @@ paths:
   /v1/products:
     post:
       operationId: createProduct
-      summary: Create a product
+      summary: Create a product in the active Organization (Confeature extension)
+      description: >
+        Creates a Product in the Organization the caller acts in; a management
+        token creates it in the founder Organization, the one that runs the
+        Confeature service itself. ConfigCat's own operation names the
+        Organization in its path: it is `createProductById`. The body and the
+        answer are the same.
       tags: [Products]
       security:
         - bearerAuth: []
@@ -1915,6 +1936,12 @@ paths:
         "403":
           description: >
             Token lacks the required scope. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: The Organization was deleted while the request ran. Nothing was created.
           content:
             application/json:
               schema:
@@ -1985,6 +2012,88 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/organizations/{organizationId}/products:
+    post:
+      operationId: createProductById
+      summary: Create a product in an Organization
+      description: >
+        Creates a Product in the Organization named by the path, ConfigCat's
+        `create-product`. The caller must be a member of that Organization and
+        meet its two-factor and sign-in rules. It does not have to be the
+        Organization the caller acts in. A management token may name any
+        Organization. The number of Products is limited by the plan of the
+        Organization in the path.
+
+
+        When the new Product is not in the Organization the caller acts in, the
+        same credential gets a 404 when it then adds a Config or an Environment
+        to it, renames it or deletes it, until it acts in that Organization. A
+        management token is not limited this way.
+
+
+        Two limits are narrower than ConfigCat's: `name` has at most 120
+        characters (ConfigCat: 1000), and a negative `order` is refused.
+        `description` has at most 1000 characters, as ConfigCat's. Each of the
+        three answers 400.
+      tags: [Products]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - in: path
+          name: organizationId
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The identifier of the Organization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProductRequest"
+      responses:
+        "201":
+          description: Product created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductModel"
+        "400":
+          description: >
+            Invalid path or request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >
+            Token lacks the required scope. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            The Organization does not exist, or the caller is not a member of
+            it or does not meet its two-factor or sign-in rules: one same
+            body. Nothing was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
   /v1/products/{productId}:
     get:
       operationId: getProduct
@@ -2523,7 +2632,7 @@ paths:
                 $ref: "#/components/schemas/Error"
     put:
       operationId: setSettingValue
-      summary: Set the per-environment value of a setting (Confeature extension)
+      summary: Set a setting's value in one environment (Confeature extension)
       description: >
         Sets the setting's value in one environment and makes it live there:
         no publish call is needed, and no other unpublished change ships with
@@ -2556,11 +2665,16 @@ paths:
         To change a part of the value, send a JSON Patch to
         updateSettingValueById. Rules over the organization's
         plan are refused as on the v2 value route, and nothing is written.
+
+
+        `reason` can be given in the query or in the body. When both are given
+        the query is used. An empty one counts as absent, in either place.
       tags: [Setting Values]
       security:
         - bearerAuth: []
         - basicAuth: []
       parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
         - in: path
           name: environmentId
           required: true
@@ -2870,9 +2984,320 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ValuePatchNotLive"
+  /v1/settings/{settingKeyOrId}/value:
+    # ConfigCat's "Feature Flag & Setting values using SDK Key" routes
+    # (#894): the SDK key names the config and the environment.
+    parameters:
+      - $ref: "#/components/parameters/SettingKeyOrId"
+      - $ref: "#/components/parameters/ConfigCatSdkKey"
+    get:
+      operationId: getSettingValueBySdkKey
+      summary: Get a setting's value in the environment of an SDK key
+      description: >
+        What getSettingValueById returns, for a setting of the config and in the
+        environment that the `X-CONFIGCAT-SDKKEY` header names. The SDK key only
+        names them: it gives no right, and the request needs its usual
+        credential. Aligned with ConfigCat's
+        get-setting-value-by-sdkkey.
+      tags: [Setting Values]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The setting's value data.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingValueModel"
+        "400":
+          $ref: "#/components/responses/V1ValueReadBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials. An SDK key is not one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Token lacks the required scope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/ValueNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+    put:
+      operationId: replaceSettingValueBySdkKey
+      summary: Replace a setting's value in the environment of an SDK key
+      description: >
+        A complete replace, by the rules of replaceSettingValueById, for a setting of the
+        config and in the environment that the `X-CONFIGCAT-SDKKEY` header
+        names. The SDK key gives no right: the request needs its usual
+        credential, and a management token also needs config:publish. Aligned
+        with ConfigCat's replace-setting-value-by-sdkkey.
+      tags: [Setting Values]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSettingValueModel"
+      responses:
+        "200":
+          description: The value was replaced and is live.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingValueModel"
+        "400":
+          $ref: "#/components/responses/V1ValueWriteBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials. An SDK key is not one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/ValueWriteForbidden"
+        "404":
+          $ref: "#/components/responses/ValueNotFound"
+        "413":
+          description: The request body is larger than 1 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/V1ValueNotLive"
+    patch:
+      operationId: updateSettingValueBySdkKey
+      summary: Update a setting's value in the environment of an SDK key with JSON Patch
+      description: >
+        Applies an RFC 6902 JSON Patch by the rules of updateSettingValueById, for a
+        setting of the config and in the environment that the
+        `X-CONFIGCAT-SDKKEY` header names. A patch that changes nothing answers
+        204. The SDK key gives no right: the request needs its usual credential,
+        and a management token also needs config:publish. Aligned with
+        ConfigCat's update-setting-value-by-sdkkey.
+      tags: [Setting Values]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 100
+              items:
+                $ref: "#/components/schemas/JsonPatchOperation"
+      responses:
+        "200":
+          description: The patch was applied and the value is live.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingValueModel"
+        "204":
+          description: The patch changed nothing.
+        "400":
+          $ref: "#/components/responses/V1ValueWriteBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials. An SDK key is not one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/ValueWriteForbidden"
+        "404":
+          $ref: "#/components/responses/ValueNotFound"
+        "409":
+          description: >
+            `conflict`: the value changed while the patch was applied, or the
+            setting's JSON mode or a predefined variation this write relied on
+            did. The patch is not applied again. Nothing is written. Read the
+            value again and rebuild the patch.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The request body is larger than 1 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ValuePatchNotLive"
+  /v1/configs/{configId}/environments/{environmentId}/values:
+    # ConfigCat's get-setting-values and post-setting-values (#894): the v1
+    # values of one config in one environment, in one call.
+    parameters:
+      - in: path
+        name: configId
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Config id (UUID).
+      - in: path
+        name: environmentId
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Environment id (UUID).
+    get:
+      operationId: getSettingValues
+      summary: Get every setting's value of a config in one environment
+      description: >
+        Returns every setting's v1 value of one config in one environment. Each
+        entry of `settingValues` is what getSettingValueById returns for that
+        setting, without the config and environment envelope, which is given
+        once. Entries are ordered as the config's settings list. Aligned with
+        ConfigCat's get-setting-values.
+
+
+        Confeature's own rule: when one of the values has targeting that the v1
+        shape cannot carry, the whole read is refused (400), because a list
+        without that setting would look complete. getSettingValuesV2 reads
+        every value of a Config V2 config.
+      tags: [Setting Values]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: Every setting's value data in this environment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigSettingValuesModel"
+        "400":
+          description: >
+            An id in the path is not valid; or a setting's value has targeting
+            that the v1 shape cannot carry. The message names the first such
+            setting and, on a Config V2 config, the v2 route of its value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Token lacks the required scope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/ConfigValuesNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+    post:
+      operationId: postSettingValues
+      summary: Replace the values of several settings in one environment
+      description: >
+        Replaces the value of each setting named in `settingValues`, as
+        replaceSettingValueById would: absent `rolloutRules` or
+        `rolloutPercentageItems` are deleted. Every other setting is left
+        untouched. All entries are written, or none. The answer holds only the
+        settings of the request, in the order of the config's settings list;
+        one that was deleted meanwhile is left out. The values go live
+        together, with no publish call. A management token also needs
+        config:publish. Aligned with ConfigCat's post-setting-values.
+
+
+        Confeature's own rules: 1 to 100 entries, each setting at most once.
+        The new values and rules are at most 900,000 bytes in all, and those
+        they replace, saved and served, at most 2,700,000. The predefined
+        variations of these settings are at most 7 MiB in all, their ids, names
+        and hints included. A list within these limits can still be refused
+        (400) when its values also match large predefined variations: a write
+        sends the database at most 8 MiB. Send fewer settings at a time.
+
+
+        The change note is the `reason` of the query. When another change to
+        one of these settings comes first, the list is read and written once
+        more: the last write wins, as with replaceSettingValueById.
+      tags: [Setting Values]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSettingValuesWithIdModel"
+      responses:
+        "200":
+          description: The values were replaced and are live.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigSettingValuesModel"
+        "400":
+          $ref: "#/components/responses/V1ValueWriteBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/ValueWriteForbidden"
+        "404":
+          $ref: "#/components/responses/ConfigValuesNotFound"
+        "413":
+          description: The request body is larger than 1 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/V1ValuesNotLive"
   /v2/configs/{configId}/environments/{environmentId}/values:
-    # ConfigCat's get-setting-values-v2 (#939): every setting's formula of one
-    # config in one environment, in one call.
+    # ConfigCat's get-setting-values-v2 (#939) and post-setting-values-v2
+    # (#894): the formulas of one config in one environment, in one call.
     parameters:
       - in: path
         name: configId
@@ -2939,6 +3364,83 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    post:
+      operationId: postSettingValuesV2
+      summary: Replace the values of several settings in one environment (v2)
+      description: >
+        Replaces the whole evaluation formula of each setting named in
+        `updateFormulas`, as replaceSettingValueV2 would; every other setting is
+        left untouched. All entries are written, or none. The answer holds only
+        the settings of the request, in the order of the config's settings
+        list; one that was deleted meanwhile is left out. The values go live
+        together, with no publish call. A management token also needs
+        config:publish. Aligned with ConfigCat's post-setting-values-v2.
+
+
+        The prerequisites of all entries are judged together, on the formulas
+        the request leaves: two entries that need each other are refused, and a
+        request can reverse a dependency.
+
+
+        Confeature's own rules: 1 to 100 entries, each setting at most once,
+        and `latestVersionId` only with a single entry, since one version
+        cannot describe several settings (400). The new formulas are at most
+        900,000 bytes in all, and those they replace, saved and served, at most
+        2,700,000. The predefined variations of these settings, and of the
+        prerequisites that the new formulas name, are at most 7 MiB in all,
+        their ids, names and hints included. A list within these limits can
+        still be refused (400) when its values also match large predefined
+        variations: a write sends the database at most 8 MiB. Send fewer
+        settings at a time, or one setting by its own route, which has no limit
+        on these variations.
+      tags: [Setting Values V2]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
+        - $ref: "#/components/parameters/ValueWriteBypassApproval"
+        - $ref: "#/components/parameters/ValueWriteLatestVersionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEvaluationFormulasModel"
+      responses:
+        "200":
+          description: The values were replaced and are live.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigSettingFormulasModel"
+        "400":
+          $ref: "#/components/responses/ValueWriteBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/ValueWriteForbidden"
+        "404":
+          $ref: "#/components/responses/ConfigValuesNotFound"
+        "409":
+          $ref: "#/components/responses/ValueWriteConflict"
+        "413":
+          description: The request body is larger than 1 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ValuesNotLive"
   /v2/environments/{environmentId}/settings/{settingId}/value:
     # ConfigCat's "Feature Flag & Setting values V2" routes, by numeric
     # settingId (#880). Only for configs whose evaluationVersion is v2.
@@ -3174,6 +3676,180 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/ValueWriteConflict"
+        "413":
+          description: The request body is larger than 1 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ValuePatchNotLive"
+  /v2/settings/{settingKeyOrId}/value:
+    # ConfigCat's "Feature Flag & Setting values using SDK Key V2" routes
+    # (#894): the SDK key names the config and the environment. Only for
+    # configs whose evaluationVersion is v2.
+    parameters:
+      - $ref: "#/components/parameters/SettingKeyOrId"
+      - $ref: "#/components/parameters/ConfigCatSdkKey"
+    get:
+      operationId: getSettingValueBySdkKeyV2
+      summary: Get a setting's value in the environment of an SDK key (v2)
+      description: >
+        What getSettingValueV2 returns, for a setting of the config and in the
+        environment that the `X-CONFIGCAT-SDKKEY` header names. The SDK key only
+        names them: it gives no right, and the request needs its usual
+        credential. Aligned with ConfigCat's
+        get-setting-value-by-sdkkey-v2.
+      tags: [Setting Values V2]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The setting's value data.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingFormulaModel"
+        "400":
+          description: >
+            The `X-CONFIGCAT-SDKKEY` header is missing or empty, or the
+            config's evaluationVersion is not v2.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials. An SDK key is not one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Token lacks the required scope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/ValueNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+    put:
+      operationId: replaceSettingValueBySdkKeyV2
+      summary: Replace a setting's value in the environment of an SDK key (v2)
+      description: >
+        A complete replace, by the rules of replaceSettingValueV2, for a setting of the
+        config and in the environment that the `X-CONFIGCAT-SDKKEY` header
+        names. The SDK key gives no right: the request needs its usual
+        credential, and a management token also needs config:publish. Aligned
+        with ConfigCat's replace-setting-value-by-sdkkey-v2.
+      tags: [Setting Values V2]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
+        - $ref: "#/components/parameters/ValueWriteBypassApproval"
+        - $ref: "#/components/parameters/ValueWriteLatestVersionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEvaluationFormulaModel"
+      responses:
+        "200":
+          description: The value was replaced and is live.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingFormulaModel"
+        "400":
+          $ref: "#/components/responses/ValueWriteBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials. An SDK key is not one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/ValueWriteForbidden"
+        "404":
+          $ref: "#/components/responses/ValueNotFound"
+        "409":
+          $ref: "#/components/responses/ValueWriteConflict"
+        "413":
+          description: The request body is larger than 1 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ValueNotLive"
+    patch:
+      operationId: updateSettingValueBySdkKeyV2
+      summary: Update a setting's value in the environment of an SDK key with JSON Patch (v2)
+      description: >
+        Applies an RFC 6902 JSON Patch by the rules of updateSettingValueV2, for a
+        setting of the config and in the environment that the
+        `X-CONFIGCAT-SDKKEY` header names. A patch that changes nothing answers
+        204. The SDK key gives no right: the request needs its usual credential,
+        and a management token also needs config:publish. Aligned with
+        ConfigCat's update-setting-value-by-sdkkey-v2.
+      tags: [Setting Values V2]
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ValueWriteReason"
+        - $ref: "#/components/parameters/ValueWriteBypassApproval"
+        - $ref: "#/components/parameters/ValueWriteLatestVersionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 100
+              items:
+                $ref: "#/components/schemas/JsonPatchOperation"
+      responses:
+        "200":
+          description: The patch was applied and the value is live.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingFormulaModel"
+        "204":
+          description: The patch changed nothing.
+        "400":
+          $ref: "#/components/responses/ValueWriteBadRequest"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: Missing or invalid credentials. An SDK key is not one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/ValueWriteForbidden"
+        "404":
+          $ref: "#/components/responses/ValueNotFound"
         "409":
           $ref: "#/components/responses/ValueWriteConflict"
         "413":
@@ -6784,6 +7460,116 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/products/{productId}/members/invite:
+    post:
+      operationId: inviteMember
+      summary: Invite members to a Product
+      description: >
+        Invites people into one permission group of the Product, ConfigCat's
+        `invite-member`. It can never give the whole Organization: that is
+        `createInvite`, a Confeature extension. The Product must be in the
+        Organization the caller acts in. A management token may name any
+        Product, and invites into that Product's Organization.
+
+
+        Addresses are lower-cased and deduplicated. Each one gets an email
+        with a single-use link valid for 7 days. The link is never returned.
+        Whoever accepts is limited to the permission group from their first
+        request. Only the seats the batch adds count against the plan of the
+        Organization.
+
+
+        What a 200 does not promise. A current member of the Organization is
+        skipped, and the answer does not say so. A person who already has a
+        Confeature account is invited alike, but cannot accept: a limited
+        account belongs to one Organization only. An address has one pending
+        invitation in an Organization, so an invitation into a second Product
+        replaces the first one, and only the new link works. A failed email is
+        not reported.
+
+
+        One request has at most 20 addresses; ConfigCat states no limit. It
+        needs the `member:write` scope, which only a management token can lack.
+        Any member of the Organization may invite, whatever their role, unless
+        a permission group limits them. In the founder Organization, the one
+        that runs the Confeature service itself, only a platform operator may.
+      tags: [Products]
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - basicAuth: []
+      parameters:
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The identifier of the Product.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteProductMembersRequest"
+      responses:
+        "200":
+          description: The invitations are created and their emails are on their way. No body.
+        "400":
+          description: >
+            Invalid path or body: no address or more than 20, a malformed
+            address, a missing `permissionGroupId`, or a field this model does
+            not have. Also a `permissionGroupId` that is not a permission group
+            of this Product: an unknown one, one of another Product and one of
+            another Organization get the same body. No invitation is created
+            and no email is sent.
+            Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/BasicChallenge"
+          description: No valid credential presented.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+        "403":
+          description: >
+            `insufficient_scope`: the management token lacks `member:write`.
+            `forbidden`: the Product is in the founder Organization and the
+            caller is not a platform operator. ConfigCat's swagger lists no
+            `403` on `invite-member`.
+            Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: >
+            The Product does not exist, or it is in an Organization the caller
+            does not act in: one same body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: >
+            `rate_limited` or `invite_mail_limit`, as on `createInvite`.
+            Nothing is created or sent. Wait `Retry-After` seconds.
+          headers:
+            Retry-After:
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteRateLimited"
   /v1/organizations/{organizationId}/members/{userId}:
     delete:
       operationId: deleteOrganizationMember
@@ -6811,8 +7597,8 @@ paths:
         account and that Organization, and loses their sessions in this one.
         Removing a Member of the founder Organization also revokes the
         management tokens recorded as theirs, and deletes the pending
-        invitations issued through any of those tokens, including one already
-        revoked. A token records as its owner the user whose dashboard session
+        invitations issued through any of those tokens, in every Organization,
+        including through one already revoked. A token records as its owner the user whose dashboard session
         minted it or, when a token minted it, that token's owner if it has one.
         A token from before owners were recorded has one only if its mint from
         a session is on record, so a token that a token minted back then has
@@ -7335,9 +8121,13 @@ paths:
         `organizationId` is the generic 404, the same as one that does not
         exist. A management token reads any Organization with the
         `product:read` scope, ConfigCat's per-product statistics permission;
-        its creates land in the founder Organization, which plan limits do not
-        hold, so the limits it reads for another Organization understate what
-        it may create.
+        its `createProduct` and `createInvite` write in the founder
+        Organization, which plan limits do not hold. Its `createProductById`,
+        `inviteMember` and `createSegment` are held to the limits of the
+        Organization they write in, those read here. The Environments, settings
+        and targeting rules it writes in a Product belong to the Organization of
+        that Product but are not held to its plan, so for them these limits
+        understate what it may create.
       tags: [Usage&Quota]
       parameters:
         - in: path
@@ -8974,6 +9764,28 @@ components:
         The SDK's name and version, as every ConfigCat-compatible SDK
         sends it. Informational: it feeds the server-side deprecation
         signal and never changes the response.
+    ConfigCatSdkKey:
+      in: header
+      name: X-CONFIGCAT-SDKKEY
+      required: false
+      schema:
+        type: string
+      description: >
+        The SDK key that names the config and the environment. It is not a
+        credential: the request still needs one. Optional in the schema, as in
+        ConfigCat's, but a request without it is refused (400).
+    SettingKeyOrId:
+      in: path
+      name: settingKeyOrId
+      required: true
+      schema:
+        type: string
+      description: >
+        The key or the id of the setting, in the config of the SDK key. A key
+        wins over an id: a setting whose key is this text is used first, and
+        only without one, the setting that has this id. So a new setting whose
+        key is a number takes over the calls that used this number as an id.
+        This is Confeature's own rule.
     ValueWriteReason:
       in: query
       name: reason
@@ -9141,6 +9953,21 @@ components:
       description: >
         Setting or environment not found. An unknown id and one the caller may
         not see answer the same body.
+        On the routes by SDK key, also one answer for every SDK key that cannot
+        be used: unknown, malformed, deleted, or of an environment the caller
+        may not see. It does not say which, nor that a key exists.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ConfigValuesNotFound:
+      description: >
+        Config, environment or setting not found. The message says which, except
+        to a member limited to a permission group, who gets one message for a
+        config and for an environment. An
+        unknown one and one the caller may not see answer the same body, and so
+        do an environment outside the config's product and a setting outside the
+        config. The message does not say which setting of the request it is.
       content:
         application/json:
           schema:
@@ -9150,6 +9977,8 @@ components:
         An id in the path is not valid; environment and setting do not share a
         product; or the value has targeting that the v1 shape cannot carry: on
         a Config V2 config the message names the v2 route.
+        On getSettingValueBySdkKey, also a missing or empty
+        `X-CONFIGCAT-SDKKEY` header.
       content:
         application/json:
           schema:
@@ -9168,6 +9997,21 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ValueNotLive"
+    V1ValuesNotLive:
+      description: >
+        All the values are saved but not live yet; or the write lost a race
+        with other changes to these settings and nothing was written. The body
+        is the same in both cases. Retry the same request after Retry-After. A
+        Retry-After of 600 means that nothing was saved.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ValueNotLive"
     V1ValueWriteBadRequest:
       description: >
         Invalid request, for the reasons `setSettingValue` lists: a value that
@@ -9177,6 +10021,12 @@ components:
         names the v2 route). Also an invalid JSON Patch, or a missing required
         reason (`reason_required`). The message names the field, never its
         value. Nothing is written.
+        On the routes by SDK key, also a missing or empty `X-CONFIGCAT-SDKKEY`
+        header.
+        On postSettingValues, also a list that is empty, longer than 100
+        entries, over a size limit of the operation or that names a setting
+        twice. A refusal about one entry names it by its position, as
+        `/settingValues/3/rolloutRules/0/value`.
         Also `bad_request` when the change note (reason) is over 1000 characters.
         Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
         Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
@@ -9302,6 +10152,19 @@ components:
         formula larger than 900000 bytes (a variation id counts as the value
         it names), a missing required reason, environment and setting in
         different products, or a config whose evaluationVersion is not v2.
+        Also a write that adds a prerequisite flag condition, when more than
+        25,000 prerequisites of other settings can be reached from the
+        prerequisites it leaves in this environment: too many settings depend
+        on each other there to look for a cycle. This is Confeature's own
+        limit. A write that adds no prerequisite is not held to it, so such a
+        flag can still be turned on or off.
+        On the routes by SDK key, also a missing or empty `X-CONFIGCAT-SDKKEY`
+        header.
+        On postSettingValuesV2, also a list that is empty, longer than 100
+        entries, over a size limit of the operation or that names a setting
+        twice, and `latestVersionId` with more than one entry. A refusal about
+        one entry names it by its position, as
+        `/updateFormulas/3/targetingRules/0/value`.
         Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
         Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically.
         A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write.
@@ -9312,10 +10175,15 @@ components:
     ValueWriteConflict:
       description: >
         The stored value changed since `latestVersionId` (or since this
-        request read it), or a predefined variation this write relied on was
-        changed or removed meanwhile. The second case, like the first, can
-        happen without `latestVersionId`. Nothing was written; read the value
-        again and retry.
+        request read it), or the setting's JSON mode or a predefined variation
+        this write relied on was changed or removed meanwhile. Also, for a
+        write that adds a prerequisite flag condition, when the prerequisites
+        of other settings that it depends on changed meanwhile, and either
+        changed again during a second try or the write budget did not cover
+        that try. Only the first case changes the `lastVersionId` of the value,
+        and each can happen without `latestVersionId`. In a list, one such
+        change refuses every entry. Nothing was written; read the value again
+        and retry.
       content:
         application/json:
           schema:
@@ -9328,6 +10196,25 @@ components:
         request sent again also makes it live, but replaces any change made
         meanwhile, or answers 409 when it has a `latestVersionId`. A Retry-After of 600 means that nothing was saved:
         send the same request again after it.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ValueNotLive"
+    ValuesNotLive:
+      description: >
+        All the values are saved but not live yet. After Retry-After, send the
+        same request again without `latestVersionId`: it makes them live, but
+        replaces any change made to these settings meanwhile. To replace
+        nothing, PATCH an empty patch (`[]`) to the value of any one setting of
+        the config in this environment (updateSettingValueV2), with the change
+        note when one is required: it makes the whole environment live. A
+        Retry-After of 600 means that nothing was saved: send the same request
+        again after it.
       headers:
         Retry-After:
           description: Seconds to wait before retrying.
@@ -9363,6 +10250,23 @@ components:
         every principal of the organization (session, management token, CLI
         or MCP token) spends the same budget. Nothing was written: retry after
         Retry-After seconds. Reads do not spend this budget.
+
+
+        A value write costs one token of this budget, and more when it is
+        large. It adds one token for each full 10 settings in the request, at
+        most 10; one for each full 65,536 bytes of values and targeting rules,
+        the old ones it reads and the new ones, at most 54; and one for each
+        started 2,500 prerequisites it reads to look for a cycle, at most 10. A
+        write of one setting that keeps its targeting rules and its percentage
+        attribute costs one token at any size, so a flag can always be turned
+        off. When the budget holds less than the price, the write is refused
+        and spends nothing: Retry-After says when the same request is covered.
+        When another change comes first, the api may try the write a second
+        time, which costs the added tokens again. When the budget does not
+        cover that second try, the answer is not a 429 but the one of a write
+        that lost its race: 409, or 503 on a v1 PUT or list. Nothing was
+        written, and the first try stays paid. A full budget covers any
+        value write. This is Confeature's own rule, the same for every plan.
 
 
         The same answer covers the search for the usages of predefined
@@ -9735,10 +10639,34 @@ components:
             reach the whole Organization. ConfigCat requires a group;
             Confeature keeps `0` for members no group limits.
       description: >
-        Request to invite one or more members in a single call — mirrors
-        ConfigCat's `InviteMembersRequest`. Whether an address has an
+        The body of `createInvite`. ConfigCat's model of this name requires a
+        permission group: `inviteMember` takes that one, as
+        `InviteProductMembersRequest`. Whether an address has an
         account is never checked here: every address that is not already a
         member of the Organization is invited and emailed alike.
+    InviteProductMembersRequest:
+      type: object
+      additionalProperties: false
+      required: [emails, permissionGroupId]
+      properties:
+        emails:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: string
+            format: email
+            minLength: 5
+            maxLength: 254
+          description: The addresses to invite, at most 20 in one request.
+        permissionGroupId:
+          type: integer
+          minimum: 1
+          description: The permission group they join, one of the Product's.
+      description: >
+        The body of `inviteMember`. It is ConfigCat's `InviteMembersRequest`,
+        a name that our own `createInvite` already uses for a body where the
+        permission group is optional.
     InviteRateLimited:
       type: object
       required: [error, message]
@@ -9749,7 +10677,7 @@ components:
         message:
           type: string
       description: >
-        Confeature addition (#1170). The 429 of POST /v1/users/invite:
+        Confeature addition (#1170). The 429 of the two invite operations:
         `rate_limited` is the Organization's write budget (the `RateLimited`
         body); `invite_mail_limit` is the recipient budget, one constant body
         whoever the addresses are. Both send `Retry-After`.
@@ -12087,6 +13015,52 @@ components:
             The user attribute percentage options bucket on, for every rule of
             this formula: 1 to 1000 characters, an empty string is refused.
             Null or omitted is `Identifier`.
+    UpdateEvaluationFormulaWithIdModel:
+      type: object
+      additionalProperties: false
+      description: >
+        One entry of a v2 bulk write, as ConfigCat's
+        `UpdateEvaluationFormulaWithIdModel`: `UpdateEvaluationFormulaModel`
+        and the setting it is for. Unlike ConfigCat's schema, `settingId` is
+        required: an entry without it names no setting.
+      required:
+        - settingId
+        - defaultValue
+      properties:
+        settingId:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          description: The identifier of the Feature Flag or Setting.
+        defaultValue:
+          $ref: "#/components/schemas/UpdateValueModel"
+        targetingRules:
+          type: [array, "null"]
+          maxItems: 500
+          description: The ordered targeting rules. Null or omitted means none.
+          items:
+            $ref: "#/components/schemas/UpdateTargetingRuleModel"
+        percentageEvaluationAttribute:
+          type: [string, "null"]
+          maxLength: 1000
+          description: As `UpdateEvaluationFormulaModel.percentageEvaluationAttribute`.
+    UpdateEvaluationFormulasModel:
+      type: object
+      description: >
+        The body of a v2 bulk write, as ConfigCat's
+        `UpdateEvaluationFormulasModel`. Unlike ConfigCat's schema,
+        `updateFormulas` is required and bounded.
+      required:
+        - updateFormulas
+      properties:
+        updateFormulas:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: The formulas to replace, each setting at most once.
+          items:
+            $ref: "#/components/schemas/UpdateEvaluationFormulaWithIdModel"
     UserComparator:
       type: string
       description: >
@@ -12840,8 +13814,10 @@ components:
       type: object
       description: >
         Every setting's value of one config in one environment, as ConfigCat's
-        `ConfigSettingFormulasModel` (get-setting-values-v2). Approvals are not
-        supported, so `approveRequired` and `canBypassApproval` are false.
+        `ConfigSettingFormulasModel` (get-setting-values-v2). The answer of
+        postSettingValuesV2 holds only the settings of its request. Approvals
+        are not supported, so `approveRequired` and `canBypassApproval` are
+        false.
       required:
         - config
         - environment
@@ -12861,7 +13837,7 @@ components:
           description: True when the caller cannot write values here.
         settingFormulas:
           type: array
-          description: Every setting's formula, in the config's settings-list order.
+          description: The settings' formulas, in the config's settings-list order.
           items:
             $ref: "#/components/schemas/ConfigSettingFormulaModel"
         featureFlagLimitations:
@@ -13237,8 +14213,8 @@ components:
       type: object
       description: >
         A value write that was saved but did not reach the edge (#879). One
-        constant body for every cause; the v1 value PUT also answers it when
-        it lost a race and wrote nothing.
+        constant body for every cause; the v1 value PUT and postSettingValues
+        also answer it when they lost a race and wrote nothing.
       required: [error, message]
       properties:
         error:
@@ -13431,6 +14407,87 @@ components:
           description: True when the caller cannot write values here.
         featureFlagLimitations:
           $ref: "#/components/schemas/FeatureFlagLimitations"
+    ConfigSettingValueModel:
+      type: object
+      description: >
+        One setting's v1 value in one environment, as ConfigCat's
+        `ConfigSettingValueModel` (an entry of get-setting-values): the fields
+        of `SettingValueModel` without its config and environment envelope.
+      required:
+        - setting
+        - updatedAt
+        - lastUpdaterUserEmail
+        - lastUpdaterUserFullName
+        - integrationLinks
+        - settingTags
+        - rolloutRules
+        - rolloutPercentageItems
+        - value
+      properties:
+        setting:
+          $ref: "#/components/schemas/SettingDataModel"
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
+        lastUpdaterUserEmail:
+          type: [string, "null"]
+          description: Null in the cases `SettingFormulaModel.lastUpdaterUserEmail` lists.
+        lastUpdaterUserFullName:
+          type: [string, "null"]
+          description: Null exactly when `lastUpdaterUserEmail` is.
+        integrationLinks:
+          type: array
+          description: Always empty.
+          items:
+            $ref: "#/components/schemas/IntegrationLinkModel"
+        settingTags:
+          type: array
+          description: The tags attached to the Feature Flag or Setting, by assignment order.
+          items:
+            $ref: "#/components/schemas/SettingTagModel"
+        rolloutRules:
+          type: array
+          description: The Config V1 targeting rules, in evaluation order. Empty on a Config V2 config.
+          items:
+            $ref: "#/components/schemas/RolloutRuleModel"
+        rolloutPercentageItems:
+          type: array
+          description: The Config V1 percentage items. Empty on a Config V2 config.
+          items:
+            $ref: "#/components/schemas/RolloutPercentageItemModel"
+        value:
+          oneOf:
+            - type: boolean
+            - type: string
+            - type: number
+          description: The value served when no rule or percentage item applies.
+    ConfigSettingValuesModel:
+      type: object
+      description: >
+        Every setting's v1 value of one config in one environment, as ConfigCat's
+        `ConfigSettingValuesModel` (get-setting-values). The answer of
+        postSettingValues holds only the settings of its request.
+      required:
+        - config
+        - environment
+        - readOnly
+        - settingValues
+        - featureFlagLimitations
+      properties:
+        config:
+          $ref: "#/components/schemas/ConfigModel"
+        environment:
+          $ref: "#/components/schemas/EnvironmentModel"
+        readOnly:
+          type: boolean
+          description: True when the caller cannot write values here.
+        settingValues:
+          type: array
+          description: The settings' values, in the config's settings-list order.
+          items:
+            $ref: "#/components/schemas/ConfigSettingValueModel"
+        featureFlagLimitations:
+          $ref: "#/components/schemas/FeatureFlagLimitations"
     UpdateSettingValueModel:
       type: object
       description: >
@@ -13481,6 +14538,54 @@ components:
             The change note for the audit log. Required (400 reason_required)
             when the environment or its product requires a reason for
             changes. A Confeature addition: a ConfigCat client omits it.
+    UpdateSettingValueWithSettingIdModel:
+      type: object
+      description: >
+        One entry of a v1 bulk write, as ConfigCat's
+        `UpdateSettingValueWithSettingIdModel`. Unlike ConfigCat's schema,
+        `settingId` is required: an entry without it names no setting.
+      required:
+        - settingId
+        - value
+      properties:
+        settingId:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          description: The identifier of the Feature Flag or Setting.
+        value:
+          oneOf:
+            - type: boolean
+            - type: string
+            - type: number
+          description: As `UpdateSettingValueModel.value`.
+        rolloutRules:
+          type: [array, "null"]
+          description: As `UpdateSettingValueModel.rolloutRules`.
+          items:
+            $ref: "#/components/schemas/UpdateRolloutRuleModel"
+        rolloutPercentageItems:
+          type: [array, "null"]
+          description: As `UpdateSettingValueModel.rolloutPercentageItems`.
+          items:
+            $ref: "#/components/schemas/UpdateRolloutPercentageItemModel"
+    UpdateSettingValuesWithIdModel:
+      type: object
+      description: >
+        The body of a v1 bulk write, as ConfigCat's
+        `UpdateSettingValuesWithIdModel`. Unlike ConfigCat's schema,
+        `settingValues` is required and bounded.
+      required:
+        - settingValues
+      properties:
+        settingValues:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: The values to replace, each setting at most once.
+          items:
+            $ref: "#/components/schemas/UpdateSettingValueWithSettingIdModel"
     RolloutRuleModel:
       type: object
       description: >
@@ -15493,8 +16598,9 @@ tags:
       and their settings, and read or change setting values in the
       Environments the group grants. They reach nothing else in the
       Organization: this document's introduction lists the operations they may
-      call. A member joins a group by invitation (`permissionGroupId` of
-      POST /v1/users/invite). ConfigCat's other rights are not supported yet
+      call. A member joins a group by invitation
+      (POST /v1/products/{productId}/members/invite, or the
+      `permissionGroupId` of POST /v1/users/invite). ConfigCat's other rights are not supported yet
       and are refused.
   - name: Usage&Quota
     description: >
