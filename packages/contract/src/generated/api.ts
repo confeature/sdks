@@ -749,14 +749,14 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Get the per-environment value for a setting
-     * @description Returns the setting's value in this environment, projected into the SettingValue envelope. Every (environment, config, setting) triple has exactly one value row — the value is canonical, not an optional override — so the read always returns a value, mirroring ConfigCat's get-value behaviour where every setting has a value in every environment. On a Config V1 config (`evaluationVersion: v1`) the envelope carries the value's Config V1 `rolloutRules` and `rolloutPercentageItems`, with each comparison value normalized as it was stored (list items trimmed, empty items dropped, a decimal comma read as a point). On a Config V2 config both arrays are empty: a value with targeting rules is read through the v2 value route. Divergence: ConfigCat's JSON Patch variant of this route (update-setting-value) is not served.
+     * Get the per-environment value for a setting (Confeature extension)
+     * @description Returns the setting's value in this environment, projected into the SettingValue envelope. Every (environment, config, setting) triple has exactly one value row — the value is canonical, not an optional override — so the read always returns a value, mirroring ConfigCat's get-value behaviour where every setting has a value in every environment. On a Config V1 config (`evaluationVersion: v1`) the envelope carries the value's Config V1 `rolloutRules` and `rolloutPercentageItems`, with each comparison value normalized as it was stored (list items trimmed, empty items dropped, a decimal comma read as a point). On a Config V2 config both arrays are empty: a value with targeting rules is read through the v2 value route.
      */
     get: operations["getSettingValue"];
     /**
-     * Set a per-environment value override for a setting
+     * Set the per-environment value of a setting (Confeature extension)
      * @description Sets the setting's value in one environment and makes it live there: no publish call is needed, and no other unpublished change ships with it. The response is 200 only once the value is in the environment's edge storage, where it is visible at once; other locations see it within 60 seconds (Workers KV propagation). A 503 means the value is saved but not live yet: retry the same request after Retry-After. A management token also needs config:publish.
-     *     A full replace, as ConfigCat's replace-setting-value: only `value` is required, and a field that is not listed is reset, so on a Config V1 config `{"value": true}` deletes the rules and percentage items. On a Config V1 config (`evaluationVersion: v1`), `rolloutRules` and `rolloutPercentageItems` take ConfigCat's Config V1 targeting: a targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` (a segment of the setting's own product) and `segmentComparator`; the other kind's members are absent or null. Rules are evaluated in order, then the percentage items by the user's Identifier, then the value. They are stored as the Config V2 formula and served to SDKs through `config_v6.json` only. Comparison values are normalized on the way in: list items are trimmed and empty items dropped, `contains` and `doesNotContain` keep the whole value, a version is trimmed, and a number takes a decimal comma as a point; the response and later reads return the normalized text, and sending it again changes nothing. On a Config V2 config, non-empty `rolloutRules` or `rolloutPercentageItems` are refused (400, the message names the v2 value route); a write with neither is served. `settingType` is checked against the setting only when present. Divergences: ConfigCat's JSON Patch variant of this route (update-setting-value) is not served, and this route answers 413, which ConfigCat's does not declare. Rules over the organization's plan are refused as on the v2 value route, and nothing is written.
+     *     A full replace, as ConfigCat's replace-setting-value: only `value` is required, and a field that is not listed is reset, so on a Config V1 config `{"value": true}` deletes the rules and percentage items. On a Config V1 config (`evaluationVersion: v1`), `rolloutRules` and `rolloutPercentageItems` take ConfigCat's Config V1 targeting: a targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` (a segment of the setting's own product) and `segmentComparator`; the other kind's members are absent or null. Rules are evaluated in order, then the percentage items by the user's Identifier, then the value. They are stored as the Config V2 formula and served to SDKs through `config_v6.json` only. Comparison values are normalized on the way in: list items are trimmed and empty items dropped, `contains` and `doesNotContain` keep the whole value, a version is trimmed, and a number takes a decimal comma as a point; the response and later reads return the normalized text, and sending it again changes nothing. On a Config V2 config, non-empty `rolloutRules` or `rolloutPercentageItems` are refused (400, the message names the v2 value route); a write with neither is served. `settingType` is checked against the setting only when present. To change a part of the value, send a JSON Patch to updateSettingValueById. Rules over the organization's plan are refused as on the v2 value route, and nothing is written.
      */
     put: operations["setSettingValue"];
     post?: never;
@@ -764,6 +764,43 @@ export interface paths {
     options?: never;
     head?: never;
     patch?: never;
+    trace?: never;
+  };
+  "/v1/environments/{environmentId}/settings/{settingId}/value": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Environment id (UUID). */
+        environmentId: string;
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    /**
+     * Get a setting's value in one environment
+     * @description The value with its Config V1 `rolloutRules` and `rolloutPercentageItems`, in evaluation order. On a Config V2 config both lists are empty, and a value that has targeting rules is refused (400): the message names the v2 value route. Aligned with ConfigCat's get-setting-value.
+     */
+    get: operations["getSettingValueById"];
+    /**
+     * Replace a setting's value in one environment
+     * @description A complete replace, as ConfigCat's replace-setting-value: absent `rolloutRules` or `rolloutPercentageItems` are deleted. The rules of `setSettingValue` (the same write by (configId, key)) apply: what each config version accepts, how comparison values are normalized, and what the plan allows. The value goes live with no publish call. A management token also needs config:publish.
+     *
+     *     `reason` can be given in the query, as ConfigCat, or in the body, a Confeature addition. When both are given the query is used. An empty one counts as absent, in either place.
+     */
+    put: operations["replaceSettingValueById"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Update a setting's value in one environment with JSON Patch
+     * @description Applies an RFC 6902 JSON Patch to `value`, `rolloutRules` and `rolloutPercentageItems`, then validates and writes the result as the PUT would. Any other member is refused (400), in `path` and in `from`. The patch is atomic, and holds at most 100 operations. A patch that changes nothing answers 204. The value goes live with no publish call. A management token also needs config:publish. Aligned with ConfigCat's update-setting-value.
+     *
+     *     Confeature's own rules, which ConfigCat does not state: removing `/rolloutRules` or `/rolloutPercentageItems` empties the list, and a member that a rule or a percentage item does not have is refused (400). The value is written only if it is still the one the patch was applied to: otherwise the answer is 409, because a rule named by its position could then be another rule.
+     */
+    patch: operations["updateSettingValueById"];
     trace?: never;
   };
   "/v2/configs/{configId}/environments/{environmentId}/values": {
@@ -810,7 +847,7 @@ export interface paths {
     get: operations["getSettingValueV2"];
     /**
      * Replace a setting's value in one environment (v2)
-     * @description Replaces the whole evaluation formula: a field that is not listed is reset. The value goes live in this environment with no publish call; the response is 200 only once it is in the environment's edge storage. A 503 means the value is saved but not live yet: retry the same request after Retry-After. A body without `targetingRules` deletes them. Targeting rules take user conditions with any of ConfigCat's 36 comparators, and prerequisite flag conditions: `equals` or `doesNotEqual` on another setting of the same config, with a value of that setting's type. A write that would make the settings' prerequisites form a cycle in this environment is refused, and writes nothing. A rule serves a value or percentage options; the last rule may have no conditions and serve percentage options to all other users. `percentageEvaluationAttribute` names the user attribute percentage options bucket on (null is Identifier). Segment conditions take `isIn` or `isNotIn` on a segment of the setting's own product. Each served value, and each prerequisite's comparison value, is given as a typed value or as the id of a predefined variation (see `UpdateValueModel`); the SDKs always receive the typed value. A management token also needs config:publish. Aligned with ConfigCat's replace-setting-value-v2.
+     * @description Replaces the whole evaluation formula: a field that is not listed is reset. The value goes live in this environment with no publish call; the response is 200 only once it is in the environment's edge storage. A 503 means the value is saved but not live yet. A body without `targetingRules` deletes them. Targeting rules take user conditions with any of ConfigCat's 36 comparators, and prerequisite flag conditions: `equals` or `doesNotEqual` on another setting of the same config, with a value of that setting's type. A write that would make the settings' prerequisites form a cycle in this environment is refused, and writes nothing. A rule serves a value or percentage options; the last rule may have no conditions and serve percentage options to all other users. `percentageEvaluationAttribute` names the user attribute percentage options bucket on (null is Identifier). Segment conditions take `isIn` or `isNotIn` on a segment of the setting's own product. Each served value, and each prerequisite's comparison value, is given as a typed value or as the id of a predefined variation (see `UpdateValueModel`); the SDKs always receive the typed value. A management token also needs config:publish. Aligned with ConfigCat's replace-setting-value-v2.
      */
     put: operations["replaceSettingValueV2"];
     post?: never;
@@ -1021,7 +1058,9 @@ export interface paths {
      * Create a setting within a config
      * @description The new setting goes live with no publish call: when the 201 arrives it is served, with its initial value, in every published environment of the config. An environment never published receives it at its first publish. If the edge cannot be updated at that moment, the setting is still created and the 201 stands; the edge update is retried automatically.
      *
-     *     The body is ConfigCat's `CreateSettingInitialValues` (#938). `initialValues` sets the setting's value in the environments it names; every other environment starts at the type's zero value (`false`, `""`, `0`). The setting and all of its initial values are written together or not at all. Initial values are value writes: a management token needs `setting-value:write` as well, and an initial value that cannot reach the edge answers 503 with everything saved. With `predefinedVariations`, each initial value follows the rule of `InitialValue.value`.
+     *     The body is ConfigCat's `CreateSettingInitialValues` (#938). `initialValues` sets the setting's value in the environments it names; every other environment starts at the type's zero value (`false`, `""`, `0`), or at `"null"` with `isJson`. `settingIdToInitFrom` copies the values, targeting rules and tags of another setting instead, and its values are initial values too. The setting and all of its initial values are written together or not at all. Initial values are value writes: a management token needs `setting-value:write` as well, and an initial value that cannot reach the edge answers 503 with everything saved. With `predefinedVariations`, each initial value follows the rule of `InitialValue.value`.
+     *
+     *     `order` can move every other setting of the config, so it spends the organization's write budget by the size of the config: one token, as any create, plus one for each full 2,048 settings (429 when spent).
      */
     post: operations["createSetting"];
     delete?: never;
@@ -1057,19 +1096,19 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get a setting by key */
+    /** Get a setting by key (Confeature extension) */
     get: operations["getSetting"];
     put?: never;
     post?: never;
     /**
-     * Delete a setting
+     * Delete a setting (Confeature extension)
      * @description The deletion goes live with no publish call: when the 204 arrives the setting is no longer served in any published environment of the config. If the edge cannot be updated at that moment, the setting is still deleted and the 204 stands; the edge update is retried automatically. A setting that is a prerequisite of other settings, in any environment, is not deleted: the 400 names them.
      */
     delete: operations["deleteSetting"];
     options?: never;
     head?: never;
     /**
-     * Update a setting's metadata
+     * Update a setting's metadata (Confeature extension)
      * @description Partial update of a Setting's mutable metadata — `name`, `hint` and `tags` (ConfigCat `SettingModel.name`/`SettingModel.hint`/ `SettingModel.tags`). Only the fields present in the request body are written; omitted fields are left untouched. The setting's `key` and `type` are IMMUTABLE and are NEVER accepted on this body — its per-environment VALUE is edited via the separate per-environment value endpoint (`setSettingValue`), not here.
      */
     patch: operations["updateSetting"];
@@ -1145,6 +1184,51 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/settings/{settingId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    /**
+     * Get a setting
+     * @description The setting's metadata. It carries no value: a value belongs to an environment. Aligned with ConfigCat's get-setting.
+     */
+    get: operations["getSettingById"];
+    /**
+     * Replace a setting's metadata
+     * @description A complete replace, as ConfigCat's replace-setting: a field that is not listed is reset. Confeature's reset values, which ConfigCat does not state: `hint` becomes null, `tags` becomes empty, `isJson` becomes false and the setting moves to the last place of its config. Null is the same as absent. So a body with only a name clears the rest, and moves the setting last: to change one field only, use PATCH. `key`, `settingType` and the values cannot change here. A setting that already has the wanted place is not moved.
+     *
+     *     Moving a setting spends the organization's write budget by the size of the config, as `order` does on a create.
+     *
+     *     The optional `reason` query parameter is a Confeature addition that ConfigCat's operation does not have: it is the change note recorded on the audit entry, and it is required (400 `reason_required`) when the setting's product requires a reason for changes.
+     */
+    put: operations["replaceSettingById"];
+    post?: never;
+    /**
+     * Delete a setting
+     * @description Aligned with ConfigCat's delete-setting. The deletion goes live with no publish call, as on the (configId, key) route. A setting that is a prerequisite of other settings, in any environment, is not deleted: the 400 names them.
+     *
+     *     The optional `reason` query parameter is a Confeature addition that ConfigCat's operation does not have: it is the change note recorded on the audit entry, and it is required (400 `reason_required`) when the setting's product requires a reason for changes.
+     */
+    delete: operations["deleteSettingById"];
+    options?: never;
+    head?: never;
+    /**
+     * Update a setting's metadata with JSON Patch
+     * @description Applies an RFC 6902 JSON Patch, as ConfigCat's update-setting. Only `/name`, `/hint` and `/tags` can be changed, in `path` and in `from`; any other member is refused (400). In the document the patch applies to, `tags` is the list of the setting's tag ids, in the order the reads answer them. The patch is atomic, and holds at most 100 operations. A patch that changes nothing answers 200, as ConfigCat declares no 204 here.
+     *
+     *     `remove` on `/tags/1` names a position, not a tag. Send a `test` of the same position with the tag's id before it: if the list has changed, the patch is refused (400) and nothing is written. Only the tags that the patch adds or removes are written, so two patches that change different tags at the same moment both keep their change. A new name or hint is written only over the name and hint that the patch was applied to: if one of them changed meanwhile, the answer is 409.
+     *
+     *     The optional `reason` query parameter is a Confeature addition that ConfigCat's operation does not have: it is the change note recorded on the audit entry, and it is required (400 `reason_required`) when the setting's product requires a reason for changes.
+     */
+    patch: operations["updateSettingById"];
+    trace?: never;
+  };
   "/v1/settings/{settingId}/code-references": {
     parameters: {
       query?: never;
@@ -1189,7 +1273,7 @@ export interface paths {
      * Update predefined variations
      * @description Replaces the whole list of the setting's predefined variations, in the request's order, and answers the stored list as ConfigCat's `PredefinedVariationsModel`. An entry with a `predefinedVariationId` updates that variation of the setting; an entry without one creates a variation with a new id; a stored variation absent from the request is deleted. Every value must match the setting's type and stay in its value domain (an int32, the string length limit, a finite double), and the served values of one setting are distinct. A predefined variation's value can only be updated, and the variation deleted, if it is not used anywhere in your feature flags, that is, if it has no entry in the `usages` of `getPredefinedVariations`; its name and hint can always be updated. Changing the list never changes what the SDKs are served: nothing is published and no config is re-projected.
      *
-     *     Predefined variations constrain the setting's values, as in ConfigCat. Once a setting has variations, each value it serves (the default value, a rule's value, a percentage option) must be the value of one of them; any other value answers 400. ConfigCat documents this answer for the initial values of a new setting only; giving it on the v1 and v2 value routes too is Confeature's own rule. Values are compared exactly: in JSON-text mode, `{"a":1}` and `{"a": 1}` are two values.
+     *     Predefined variations constrain the setting's values, as in ConfigCat. Once a setting has variations, each value it serves (the default value, a rule's value, a percentage option) must be the value of one of them; any other value answers 400. ConfigCat documents this answer for the initial values of a new setting only; giving it on the v1 and v2 value routes too is Confeature's own rule. Values are compared exactly: with `isJson`, `{"a":1}` and `{"a": 1}` are two values.
      *
      *     Confeature divergences, the exceptions to that rule. A boolean setting always accepts `true` and `false`, so that a flag can always be switched off. A value write may keep a value that the stored value it replaces already holds, as its default or anywhere in its rules. The comparison value of a prerequisite flag condition may be any value of the prerequisite's type.
      *
@@ -2670,7 +2754,7 @@ export interface components {
      * @enum {string}
      */
     SettingType: "boolean" | "string" | "int" | "double";
-    /** @description ConfigCat's `CreateSettingInitialValues` (#938): `key`, `name`, `settingType` and an optional `hint` and `initialValues`. `settingType` is the canonical field; `type` is its alias, kept for clients written before it. One of the two is required, and a body with both must give the same type. An environment not named in `initialValues` is seeded with the type's zero value (`boolean → false`, `string → ""`, `int → 0`, `double → 0`). `tags` assigns tags to the new setting (#1009). `predefinedVariations` gives the new setting its predefined variations, written with the setting in the same operation. The type's zero value is seeded even when none of them has it, and it then reads a null `predefinedVariationId` (Confeature's own rule). Public creation accepts an omitted, false or null `isJson` and refuses true with a 400 (#818). `order` and `settingIdToInitFrom` are accepted when omitted or null and otherwise refused with a 400 naming the corresponding ticket. */
+    /** @description ConfigCat's `CreateSettingInitialValues` (#938): `key`, `name`, `settingType` and an optional `hint` and `initialValues`. `settingType` is the canonical field; `type` is its alias, kept for clients written before it. One of the two is required, and a body with both must give the same type. An environment not named in `initialValues` is seeded with the type's zero value (`boolean → false`, `string → ""`, `int → 0`, `double → 0`). `tags` assigns tags to the new setting (#1009). `predefinedVariations` gives the new setting its predefined variations, written with the setting in the same operation. An environment not named in `initialValues` gets its starting value even when none of them has it, and it then reads a null `predefinedVariationId` (Confeature's own rule). `isJson` makes a string setting accept only valid JSON; an environment not named in `initialValues` then starts at `"null"`. `order` places the setting in the config's list. `settingIdToInitFrom` starts the new setting as a copy of another one. */
     CreateSettingRequest: {
       key: components["schemas"]["SettingKey"];
       /** @description Human-readable display label (ConfigCat SettingModel.name). */
@@ -2681,20 +2765,22 @@ export interface components {
       type?: components["schemas"]["SettingType"];
       /** @description The setting's value in each environment named, one entry per environment. Written with the setting, or not at all. */
       initialValues?: components["schemas"]["InitialValue"][] | null;
-      /** @description The IDs of the tags attached to the setting (ConfigCat's `CreateSettingInitialValues.tags`). Absent, null or empty assigns none; a repeated id counts once. Each tag must belong to the config's product. The assignments are written with the setting, or not at all. Confeature divergences, enforced by the api rather than stated as schema bounds: at most 100 distinct tags per setting, and every refusal (a tag of another product or org, an id that does not exist or is out of range, more than 100 distinct ids) answers the same fixed 400 body, which names no id, so a foreign tag is indistinguishable from a missing one. */
+      /** @description The IDs of the tags attached to the setting (ConfigCat's `CreateSettingInitialValues.tags`). Empty assigns none, and so does absent or null, except with `settingIdToInitFrom`, whose tags are then copied. A repeated id counts once. Each tag must belong to the config's product. The assignments are written with the setting, or not at all. Confeature divergences, enforced by the api rather than stated as schema bounds: at most 100 distinct tags per setting, and every refusal (a tag of another product or org, an id that does not exist or is out of range, more than 100 distinct ids) answers the same fixed 400 body, which names no id, so a foreign tag is indistinguishable from a missing one. */
       tags?: number[] | null;
       /** @description The new setting's predefined variations, in order, held to the rules of `updatePredefinedVariations`: values that match `settingType` and are distinct, at most 100 variations, the whole list at most 900,000 bytes of UTF-8 JSON (400), and a body of at most 1 MiB (413). Confeature divergences, the same for every plan; this never answers 402. The values in `initialValues` must then match one of them (see `InitialValue.value`). Null or absent creates none. */
       predefinedVariations?: components["schemas"]["CreatePredefinedVariationModel"][] | null;
       /**
        * Format: int32
-       * @description Accepted only when null. Use reorderSettings to change the config's order after creation.
+       * @description The zero-based place of the new setting in its config's list, as ConfigCat's `order`. The settings from that place on move one place down, and keep their order. Confeature's own rules, which ConfigCat does not state: a negative number means first, a number past the end means last, and absent or null means last. Reads answer the place the setting took, so a number past the end does not read back as sent. A config of more than 8,192 settings refuses it (409 `setting_order_limit`).
        */
       order?: number | null;
-      /** @description Public creation accepts omission, false or null. A true value returns 400 (#818). Product import can enable JSON-text mode. */
+      /** @description Whether the setting's string values must be valid JSON, as ConfigCat's `isJson`. Absent or null is false. True is refused (400) on a setting that is not a string, and when an initial value or a predefined variation is not valid JSON. The values are still served as strings. */
       isJson?: boolean | null;
       /**
        * Format: int32
-       * @description Not supported yet (#818); send `initialValues`. Accepted only when null.
+       * @description The id of the setting to start from, as ConfigCat's `settingIdToInitFrom`. The new setting takes its value, targeting rules and percentage attribute in every environment, as they are when the request is read, and its tags unless `tags` is sent. Absent or null copies nothing. It cannot be sent with a non-empty `initialValues` (400).
+       *
+       *     Confeature's own rules, which ConfigCat does not state: the source must be a setting of the same product, with the same type and the same `isJson`. When it is in another config, that config must have the same `evaluationVersion`, and none of its rules may name a prerequisite flag. Its predefined variations are not copied: when `predefinedVariations` is sent, each copied value must match one of them (a boolean setting is exempt). The copied values hold at most 900,000 bytes, all environments together. Each refusal is a 400. A source that does not exist, belongs to another product or cannot be seen by the caller gets the same one.
        */
       settingIdToInitFrom?: number | null;
       /** @description The change note for the audit log. Required (400 reason_required) when the product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
@@ -2707,13 +2793,29 @@ export interface components {
       /** @description The initial value in the given Environment. In case of a Feature Flag with predefined variations, the value must match one of the predefined variations' value (400 otherwise). Confeature divergence: a boolean setting accepts `true` and `false` whatever its variations. */
       value: boolean | string | number;
     };
+    /** @description The body of replaceSettingById, as ConfigCat's `ReplaceSettingModel`: a complete replace, so a field that is absent or null is reset (see the operation). */
+    ReplaceSettingModel: {
+      /** @description The name of the Feature Flag or Setting. */
+      name: string;
+      /** @description A short description. Absent or null removes it. */
+      hint?: string | null;
+      /** @description The IDs of all the tags the setting carries after the replace. Absent, null or empty removes them all. The rules of `CreateSettingRequest.tags` apply. */
+      tags?: number[] | null;
+      /**
+       * Format: int32
+       * @description The zero-based place of the setting in its config's list, as on `CreateSettingRequest.order`. Absent or null moves it last.
+       */
+      order?: number | null;
+      /** @description Whether the setting's string values must be valid JSON. Absent or null is false. True is refused (400) on a setting that is not a string, or when one of its stored values or predefined variations is not valid JSON. */
+      isJson?: boolean | null;
+    };
     /** @description Partial update of a Setting's mutable METADATA only. Every field is optional and only the fields present in the body are written (mirrors `UpdateConfigRequest`). `name`/`hint`/`tags` map 1:1 to ConfigCat's `SettingModel.name`/`SettingModel.hint`/`SettingModel.tags`. The setting's `key` and `type` are IMMUTABLE — they are NOT on this body; its per-environment VALUE is edited via the per-environment value endpoint, not here. */
     UpdateSettingRequest: {
       /** @description Human-readable display label (ConfigCat SettingModel.name). */
       name?: string;
       /** @description Optional operator-facing hint (ConfigCat SettingModel.hint). */
       hint?: string | null;
-      /** @description The IDs of the tags the setting carries after the update: the full new set, replacing the current one. Absent or null leaves the tags unchanged; an empty list removes them all; a repeated id counts once. A Confeature divergence: ConfigCat edits `tags` through the JSON Patch body of update-setting, which Confeature does not accept yet (#892); a full set is its one-call equivalent. As on create, each tag must belong to the setting's product, at most 100 distinct tags are allowed, and every refusal answers the same fixed 400 body, which names no id. */
+      /** @description The IDs of the tags the setting carries after the update: the full new set, replacing the current one. Absent or null leaves the tags unchanged; an empty list removes them all; a repeated id counts once. To add or remove one tag, whatever the others are, send a JSON Patch to updateSettingById, ConfigCat's update-setting. As on create, each tag must belong to the setting's product, at most 100 distinct tags are allowed, and every refusal answers the same fixed 400 body, which names no id. */
       tags?: number[] | null;
       /** @description The change note for the audit log. Required (400 reason_required) when the product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
       reason?: string;
@@ -2771,7 +2873,7 @@ export interface components {
        */
       order: number;
       settingType: components["schemas"]["SettingType"];
-      /** @description True for a string setting with JSON-text mode enabled through product import. Its values remain strings. Ordinary settings report false. */
+      /** @description Whether the setting's string values must be valid JSON. The values are served as strings. Always false on a setting that is not a string. */
       isJson: boolean;
       /** Format: uuid */
       configId: string;
@@ -3016,7 +3118,7 @@ export interface components {
       name: string;
       hint: string | null;
       settingType: components["schemas"]["SettingType"];
-      /** @description True for a string setting with JSON-text mode enabled through product import. Its values remain strings. Ordinary settings report false. */
+      /** @description Whether the setting's string values must be valid JSON. The values are served as strings. Always false on a setting that is not a string. */
       isJson: boolean;
       /**
        * Format: int32
@@ -3733,6 +3835,67 @@ export interface components {
       /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
       reason?: string;
     };
+    /**
+     * @description ConfigCat's `IntegrationLinkType`.
+     * @enum {string}
+     */
+    IntegrationLinkType: "trello" | "jira" | "monday";
+    /** @description ConfigCat's `IntegrationLinkModel`. Confeature has no integration links, so every list of them is empty. */
+    IntegrationLinkModel: {
+      key: string;
+      description: string | null;
+      integrationLinkType: components["schemas"]["IntegrationLinkType"];
+      url: string | null;
+    };
+    /** @description The setting a v1 value belongs to, as ConfigCat's `SettingDataModel`: `SettingDataV2Model` without `predefinedVariations`, each field with the same meaning. */
+    SettingDataModel: {
+      /** Format: int32 */
+      settingId: number;
+      key: components["schemas"]["SettingKey"];
+      name: string;
+      hint: string | null;
+      settingType: components["schemas"]["SettingType"];
+      /** @description Whether the setting's string values must be valid JSON. */
+      isJson: boolean;
+      /**
+       * Format: int32
+       * @description The zero-based rank of the setting in its config's current order.
+       */
+      order: number;
+      /** Format: date-time */
+      createdAt: string | null;
+      /** @description Null in the cases `SettingDataV2Model.creatorEmail` lists. */
+      creatorEmail: string | null;
+      /** @description Null exactly when `creatorEmail` is. */
+      creatorFullName: string | null;
+      /** @description Whether the person the credential acts for watches this setting. */
+      isWatching: boolean;
+    };
+    /** @description A setting's v1 value in one environment, as ConfigCat's `SettingValueModel` (get-setting-value). ConfigCat's v1 model has no `lastVersionId`, `reasonRequired` or approval fields. `SettingValue` is the shorter envelope of the (configId, key) route. */
+    SettingValueModel: {
+      setting: components["schemas"]["SettingDataModel"];
+      /** Format: date-time */
+      updatedAt: string | null;
+      /** @description Null in the cases `SettingFormulaModel.lastUpdaterUserEmail` lists. */
+      lastUpdaterUserEmail: string | null;
+      /** @description Null exactly when `lastUpdaterUserEmail` is. */
+      lastUpdaterUserFullName: string | null;
+      /** @description Always empty. */
+      integrationLinks: components["schemas"]["IntegrationLinkModel"][];
+      /** @description The tags attached to the Feature Flag or Setting, by assignment order. */
+      settingTags: components["schemas"]["SettingTagModel"][];
+      /** @description The Config V1 targeting rules, in evaluation order. Empty on a Config V2 config. */
+      rolloutRules: components["schemas"]["RolloutRuleModel"][];
+      /** @description The Config V1 percentage items. Empty on a Config V2 config. */
+      rolloutPercentageItems: components["schemas"]["RolloutPercentageItemModel"][];
+      /** @description The value served when no rule or percentage item applies. */
+      value: boolean | string | number;
+      config: components["schemas"]["ConfigModel"];
+      environment: components["schemas"]["EnvironmentModel"];
+      /** @description True when the caller cannot write values here. */
+      readOnly: boolean;
+      featureFlagLimitations: components["schemas"]["FeatureFlagLimitations"];
+    };
     /** @description The v1 value PUT body, ConfigCat's `UpdateSettingValueModel`: a full replace, so an omitted `rolloutRules` or `rolloutPercentageItems` resets them. Rules and percentage items are accepted on Config V1 configs only. */
     UpdateSettingValueModel: {
       /** @description The per-environment value. Its JSON type MUST respect the setting's type — a boolean for `boolean`, a string for `string`, an integer for `int`, any finite number for `double`. On a setting with predefined variations it must match one of them, and so must the value of each rule and percentage item, with the exceptions stated in `updatePredefinedVariations`. This route takes no variation id, as ConfigCat's. */
@@ -3757,7 +3920,7 @@ export interface components {
       /** Format: uuid */
       segmentId: string | null;
     };
-    /** @description A Config V1 targeting rule in a v1 value PUT. A targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` and `segmentComparator`; the other kind's members are absent or null. A rule that sets both kinds, or neither, is refused (400). `value` is required at runtime (400 otherwise). */
+    /** @description A Config V1 targeting rule in a v1 value write. A targeting rule sets `comparator`, `comparisonAttribute` and `comparisonValue`; a segment rule sets `segmentId` and `segmentComparator`; the other kind's members are absent or null. A rule that sets both kinds, or neither, is refused (400). `value` is required at runtime (400 otherwise). */
     UpdateRolloutRuleModel: {
       comparisonAttribute?: string | null;
       comparator?: components["schemas"]["RolloutRuleComparator"] | null;
@@ -3772,7 +3935,7 @@ export interface components {
       percentage: number;
       value: boolean | string | number;
     };
-    /** @description A Config V1 percentage item in a v1 value PUT. `percentage` and `value` are required at runtime (400 otherwise). */
+    /** @description A Config V1 percentage item in a v1 value write. `percentage` and `value` are required at runtime (400 otherwise). */
     UpdateRolloutPercentageItemModel: {
       percentage?: number;
       value?: boolean | string | number;
@@ -4852,6 +5015,80 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
+    /** @description Setting not found. An unknown id, a deleted setting, a setting the caller may not see, or one outside the organization the caller acts in, answer the same body. */
+    SettingNotFound: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description Setting or environment not found. An unknown id and one the caller may not see answer the same body. */
+    ValueNotFound: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description An id in the path is not valid; environment and setting do not share a product; or the value has targeting that the v1 shape cannot carry: on a Config V2 config the message names the v2 route. */
+    V1ValueReadBadRequest: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description The value is saved but not live yet; or the write lost a race with another change to this setting and nothing was written. The body is the same in both cases. Retry the same request after Retry-After. */
+    V1ValueNotLive: {
+      headers: {
+        /** @description Seconds to wait before retrying. */
+        "Retry-After"?: number;
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ValueNotLive"];
+      };
+    };
+    /** @description Invalid request, for the reasons `setSettingValue` lists: a value that does not fit the setting's type or none of its predefined variations, an invalid rule or percentage item, Config V1 rules on a Config V2 config, or a value whose targeting this shape would wipe (the message names the v2 route). Also an invalid JSON Patch, or a missing required reason (`reason_required`). The message names the field, never its value. Nothing is written. Also `bad_request` when the change note (reason) is over 1000 characters. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. A member limited to a permission group is refused earlier: when the organization's whole audit log would be over 32 MiB with this write. */
+    V1ValueWriteBadRequest: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description The token lacks setting-value:write, or it is a management token without config:publish. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+    ValueWriteForbidden: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description Invalid request: a body or JSON Patch that is not valid, a member that cannot be changed, a tag that cannot be assigned (one fixed body, which names no id), `isJson: true` on a setting that is not a string or whose values, saved or served, are not all valid JSON or hold more than 8 MiB in all, a delete of a setting that is a prerequisite of other settings (the message names them), or a missing required reason (`reason_required`). Nothing is written. Also `bad_request` when the change note (reason) is over 1000 characters. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+    SettingWriteBadRequest: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description The token lacks setting:write, or it is a management token without config:publish on a delete. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+    SettingWriteForbidden: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
     /** @description `too_many_attempts` — too many FAILED HTTP Basic attempts. From one IP (a burst of 20, then one per 6 s) a Basic request is refused before verification unless its username verified successfully in the last 30 days; on one username (a burst of 10, then one per 30 s) only further failures are refused, so a working credential is never locked out. Wait `Retry-After` seconds. The body names no key. */
     TooManyAttempts: {
       headers: {
@@ -4916,8 +5153,19 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
-    /** @description The value is saved but not live yet. Retry the same request after Retry-After. */
+    /** @description The value is saved but not live yet. After Retry-After, PATCH an empty patch (`[]`), without `latestVersionId` and with the change note when one is required: it makes the value live and changes nothing. The same request sent again also makes it live, but replaces any change made meanwhile, or answers 409 when it has a `latestVersionId`. A Retry-After of 600 means that nothing was saved: send the same request again after it. */
     ValueNotLive: {
+      headers: {
+        /** @description Seconds to wait before retrying. */
+        "Retry-After"?: number;
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ValueNotLive"];
+      };
+    };
+    /** @description The patch is saved but not live yet. Do not send the same patch again: it would apply to the new value, and so add a rule twice, or remove another rule than the one it named by position. To make the value live, wait for Retry-After, then send an empty patch (`[]`), without `latestVersionId` and with the change note when one is required: it changes nothing. The exception is a Retry-After of 600: nothing was saved, so send the same patch again after it. The message in the body is the one a PUT answers, and is not advice for a patch. */
+    ValuePatchNotLive: {
       headers: {
         /** @description Seconds to wait before retrying. */
         "Retry-After"?: number;
@@ -4950,7 +5198,7 @@ export interface components {
     ConfigIfNoneMatch: string;
     /** @description The SDK's name and version, as every ConfigCat-compatible SDK sends it. Informational: it feeds the server-side deprecation signal and never changes the response. */
     ConfigSdkVersion: string;
-    /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+    /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
     ValueWriteReason: string;
     /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
     ValueWriteBypassApproval: "true" | "false";
@@ -7122,6 +7370,181 @@ export interface operations {
       };
     };
   };
+  getSettingValueById: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Environment id (UUID). */
+        environmentId: string;
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The setting's value data. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueModel"];
+        };
+      };
+      400: components["responses"]["V1ValueReadBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Token lacks the required scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      404: components["responses"]["ValueNotFound"];
+      429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  replaceSettingValueById: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: never;
+      path: {
+        /** @description Environment id (UUID). */
+        environmentId: string;
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateSettingValueModel"];
+      };
+    };
+    responses: {
+      /** @description The value was replaced and is live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueModel"];
+        };
+      };
+      400: components["responses"]["V1ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ValueNotFound"];
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["V1ValueNotLive"];
+    };
+  };
+  updateSettingValueById: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: never;
+      path: {
+        /** @description Environment id (UUID). */
+        environmentId: string;
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["JsonPatchOperation"][];
+      };
+    };
+    responses: {
+      /** @description The patch was applied and the value is live. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingValueModel"];
+        };
+      };
+      /** @description The patch changed nothing. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["V1ValueWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["ValueWriteForbidden"];
+      404: components["responses"]["ValueNotFound"];
+      /** @description `conflict`: the value changed while the patch was applied, or the setting's JSON mode or a predefined variation this write relied on did. The patch is not applied again. Nothing is written. Read the value again and rebuild the patch. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The request body is larger than 1 MiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      503: components["responses"]["ValuePatchNotLive"];
+    };
+  };
   getSettingValuesV2: {
     parameters: {
       query?: never;
@@ -7251,7 +7674,7 @@ export interface operations {
   replaceSettingValueV2: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
         reason?: components["parameters"]["ValueWriteReason"];
         /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
         bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
@@ -7328,7 +7751,7 @@ export interface operations {
   updateSettingValueV2: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
         reason?: components["parameters"]["ValueWriteReason"];
         /** @description Accepted for ConfigCat compatibility. Confeature has no approval flow, so it has no effect, and it never bypasses a required reason. */
         bypassApproval?: components["parameters"]["ValueWriteBypassApproval"];
@@ -7406,7 +7829,7 @@ export interface operations {
         };
       };
       429: components["responses"]["RateLimited"];
-      503: components["responses"]["ValueNotLive"];
+      503: components["responses"]["ValuePatchNotLive"];
     };
   };
   getSegments: {
@@ -7473,7 +7896,7 @@ export interface operations {
   createSegment: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
         reason?: components["parameters"]["ValueWriteReason"];
       };
       header?: never;
@@ -7611,7 +8034,7 @@ export interface operations {
   updateSegment: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
         reason?: components["parameters"]["ValueWriteReason"];
       };
       header?: never;
@@ -7688,7 +8111,7 @@ export interface operations {
   deleteSegment: {
     parameters: {
       query?: {
-        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment write. */
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
         reason?: components["parameters"]["ValueWriteReason"];
       };
       header?: never;
@@ -8493,7 +8916,7 @@ export interface operations {
           "application/json": components["schemas"]["SettingModel"];
         };
       };
-      /** @description Invalid request body: `settingType` and `type` disagree, an initial value does not fit the setting type or matches none of the new setting's predefined variations (a boolean setting is exempt), an environment is named twice, a tag cannot be assigned (one fixed body, see `CreateSettingRequest.tags`), a field Confeature does not support yet is not empty, or a change note is required. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      /** @description Invalid request body: `settingType` and `type` disagree, an initial value does not fit the setting type or matches none of the new setting's predefined variations (a boolean setting is exempt), `isJson` is true on a setting that is not a string or beside a value that is not valid JSON, an environment is named twice, a tag cannot be assigned (one fixed body, see `CreateSettingRequest.tags`), `settingIdToInitFrom` cannot be copied (see that field) or what it uses changed during the request, or a change note is required. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -8512,7 +8935,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description The token lacks setting:write, or it is a management token without config:publish. With initial values, it also needs setting-value:write. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      /** @description The token lacks setting:write, or it is a management token without config:publish. With initial values or `settingIdToInitFrom`, it also needs setting-value:write. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -8530,7 +8953,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description A setting with this key already exists in this config. */
+      /** @description A setting with this key already exists in this config. Also `setting_order_limit` when `order` is sent for a config of more than 8,192 settings. Nothing is created. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -9079,6 +9502,221 @@ export interface operations {
       };
       /** @description Config not found. A config the caller may not access answers the same body. Nothing is deleted. */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+    };
+  };
+  getSettingById: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The setting. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingModel"];
+        };
+      };
+      /** @description The `settingId` is not a valid id. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Token lacks the required scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      404: components["responses"]["SettingNotFound"];
+      429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  replaceSettingById: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: never;
+      path: {
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReplaceSettingModel"];
+      };
+    };
+    responses: {
+      /** @description The setting after the replace. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingModel"];
+        };
+      };
+      400: components["responses"]["SettingWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["SettingWriteForbidden"];
+      404: components["responses"]["SettingNotFound"];
+      /** @description `setting_order_limit`: the setting would move in a config of more than 8,192 settings, a Confeature limit. Or `conflict`: the setting's name, hint, JSON mode or values kept changing during the request; send it again. Nothing is written. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The request body is larger than 64 KiB. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+    };
+  };
+  deleteSettingById: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: never;
+      path: {
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Setting deleted. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["SettingWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["SettingWriteForbidden"];
+      404: components["responses"]["SettingNotFound"];
+      429: components["responses"]["RateLimited"];
+    };
+  };
+  updateSettingById: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Required (400 reason_required) when the write's scope requires a reason for changes: the environment or its product for a value write, the product for a segment or setting write. */
+        reason?: components["parameters"]["ValueWriteReason"];
+      };
+      header?: never;
+      path: {
+        /** @description The identifier of the Setting. */
+        settingId: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["JsonPatchOperation"][];
+      };
+    };
+    responses: {
+      /** @description The setting after the patch. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SettingModel"];
+        };
+      };
+      400: components["responses"]["SettingWriteBadRequest"];
+      /** @description Missing or invalid credentials. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      403: components["responses"]["SettingWriteForbidden"];
+      404: components["responses"]["SettingNotFound"];
+      /** @description `conflict`: the name or the hint changed while the patch was applied. Nothing is written. Read the setting again and rebuild the patch. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The request body is larger than 64 KiB. */
+      413: {
         headers: {
           [name: string]: unknown;
         };
