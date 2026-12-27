@@ -188,6 +188,35 @@ defmodule Confeature.InitialPollTest do
     assert Task.await(read)
   end
 
+  test "overlapping lazy reads share a failure and a later read retries" do
+    pid = start_client(5, polling_mode: PollingMode.lazy_load())
+    first = Task.async(fn -> Client.get_value(pid, "flag", false) end)
+    assert_receive {:download, worker}, 1_000
+    others = for _ <- 1..8, do: Task.async(fn -> Client.get_all_values(pid) end)
+    await_queued_reads(pid, 8, 100)
+    send(worker, :fail)
+    refute Task.await(first, 1_000)
+    assert Task.await_many(others, 1_000) == List.duplicate(%{}, 8)
+    refute_received {:download, _}
+
+    retry = Task.async(fn -> Client.get_value(pid, "flag", false) end)
+    assert_receive {:download, retry_worker}, 1_000
+    send(retry_worker, :serve)
+    assert Task.await(retry)
+  end
+
+  defp await_queued_reads(_, _, 0), do: flunk("lazy reads did not queue")
+
+  defp await_queued_reads(pid, count, attempts) do
+    {:messages, messages} = Process.info(pid, :messages)
+    queued = Enum.count(messages, &match?({:"$gen_call", _, {:read, _}}, &1))
+
+    if queued < count do
+      Process.sleep(10)
+      await_queued_reads(pid, count, attempts - 1)
+    end
+  end
+
   test "offline lazy reads skip the network even with an empty cache" do
     pid = start_client(5, polling_mode: PollingMode.lazy_load())
     assert :ok = Client.set_offline(pid)

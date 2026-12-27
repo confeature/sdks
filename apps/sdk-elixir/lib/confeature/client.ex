@@ -94,6 +94,7 @@ defmodule Confeature.Client do
       # Spec 110 / #268 slice 8/14 — mirrors ConfigCat.Hooks. The agent
       # pid stores the four subscription lists.
       :hooks,
+      lazy_failure_pending: false,
       closed: false,
       client_ready_fired: false,
       # Spec 100 / #267 slice 11/14 — mirrors configcat's :offline?
@@ -535,6 +536,8 @@ defmodule Confeature.Client do
   def handle_info({:DOWN, monitor, :process, _, _}, %{initial: %{monitor: monitor}} = state),
     do: {:noreply, finish_initial(state, :timeout)}
 
+  def handle_info(:end_lazy_failure, state), do: {:noreply, %{state | lazy_failure_pending: false}}
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   @doc false
@@ -712,6 +715,8 @@ defmodule Confeature.Client do
     :ok
   end
 
+  defp maybe_lazy_fetch(%State{lazy_failure_pending: true} = state), do: state
+
   defp maybe_lazy_fetch(%State{offline: true} = state), do: state
 
   defp maybe_lazy_fetch(%State{flag_overrides: %FlagOverrides{behaviour: :local_only}} = state),
@@ -722,8 +727,16 @@ defmodule Confeature.Client do
     stale_threshold_ms = mode.cache_refresh_interval_seconds * 1000
 
     if is_nil(state.config) or now_ms - state.last_fetched_at_ms >= stale_threshold_ms do
-      {_reply, state} = fetch_and_apply(state)
-      state
+      case fetch_and_apply(state) do
+        {:ok, updated} ->
+          updated
+
+        {{:error, _}, updated} ->
+          # Reads already in the mailbox share this failure. A later read can
+          # retry immediately, without a fixed cooldown or a new timer.
+          send(self(), :end_lazy_failure)
+          %{updated | lazy_failure_pending: true}
+      end
     else
       state
     end
