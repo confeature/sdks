@@ -728,6 +728,33 @@ export interface paths {
     patch: operations["updateProduct"];
     trace?: never;
   };
+  "/v1/products/{productId}/preferences": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The identifier of the Product. */
+        productId: string;
+      };
+      cookie?: never;
+    };
+    /**
+     * Get Product Preferences
+     * @description Returns the preferences of a Product. Aligned with ConfigCat's get-product-preferences. `reasonRequiredEnvironments` and `approveRequiredEnvironments` list every Environment of the Product, in the order of the environments list, whether its flag is on or off. A member limited to a permission group gets only the Environments that the group grants. A note is needed for a change in an Environment when `reasonRequired` is true or the Environment's own flag is.
+     */
+    get: operations["getProductPreferences"];
+    put?: never;
+    /**
+     * Update Product Preferences
+     * @description Updates the preferences of a Product and returns them. Aligned with ConfigCat's update-product-preferences. A field that is absent or null keeps its value, and so does an Environment that a list leaves out. The whole request is applied, or nothing is. `reasonRequired` and `reasonRequiredEnvironments` set the same flags as PATCH /v1/products/{productId} and PATCH /v1/environments/{environmentId}. Confeature does not support the other preferences yet: a request may repeat the value that the GET answers, and any other value is refused with `unsupported_preference`. This operation never requires a change note, even when the Product or an Environment requires one: ConfigCat's takes none, so its clients could not turn the requirement off again. The optional `reason` query parameter is a Confeature addition. A request that changes something records one `productPreferencesUpdated` audit-log entry. A request that changes nothing records none.
+     */
+    post: operations["updateProductPreferences"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/products/{productId}/environments": {
     parameters: {
       query?: never;
@@ -2847,7 +2874,7 @@ export interface components {
       description: string | null;
       /** @description The order of the Product represented on the dashboard. Determined from an ascending sequence of integers. */
       order: number;
-      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings within a Product are saved. Set with PATCH /v1/products/{productId} (a Confeature addition; ConfigCat sets it through POST /v1/products/{productId}/preferences). */
+      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings within a Product are saved. Set with POST /v1/products/{productId}/preferences, as in ConfigCat, or with PATCH /v1/products/{productId} (a Confeature addition). */
       reasonRequired: boolean;
       /** @description Whether changes need an approval. Always false: Confeature has no approval flow. Carried for wire parity with ConfigCat. */
       approveRequired: boolean;
@@ -2867,10 +2894,94 @@ export interface components {
       description?: string | null;
       /** @description The order of the Product represented on the dashboard. */
       order?: number | null;
-      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings within the Product are saved. A Confeature addition: ConfigCat sets this flag through POST /v1/products/{productId}/preferences (reasonRequired), not on the product update body. */
+      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings within the Product are saved. A Confeature addition: ConfigCat sets this flag only through POST /v1/products/{productId}/preferences (reasonRequired), which Confeature serves too. */
       reasonRequired?: boolean;
       /** @description The change note for the audit log. Required (400 reason_required) when the product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
       reason?: string;
+    };
+    /**
+     * @description How the keys of new Feature Flags are generated, as ConfigCat's `KeyGenerationMode`. Confeature does not support this preference yet: it accepts and answers `camelCase` only, ConfigCat's default, and the value has no effect on the keys that the dashboard proposes.
+     * @enum {string}
+     */
+    KeyGenerationMode: "camelCase" | "lowerCase" | "upperCase" | "pascalCase" | "kebabCase";
+    ReasonRequiredEnvironmentModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Environment.
+       */
+      environmentId: string;
+      /** @description Whether a change note is required in this Environment by its own flag. The Product's `reasonRequired` applies on top of it. */
+      reasonRequired: boolean;
+      /** @description Name of the Environment. */
+      environmentName: string;
+    };
+    ApproveRequiredEnvironmentModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Environment.
+       */
+      environmentId: string;
+      /** @description Whether changes in this Environment need an approval. Always false: Confeature has no approval flow. Carried for wire parity with ConfigCat. */
+      approveRequired: boolean;
+      /** @description Name of the Environment. */
+      environmentName: string;
+    };
+    /** @description The preferences of a Product, as ConfigCat's model. */
+    PreferencesModel: {
+      /** @description Whether a change note is required for the changes in the whole Product. The same flag as the `reasonRequired` of `ProductModel`. */
+      reasonRequired: boolean;
+      keyGenerationMode: components["schemas"]["KeyGenerationMode"];
+      /** @description Whether the dashboard shows variation IDs. Always false: Confeature does not support this preference yet. */
+      showVariationId: boolean;
+      /** @description The Product's Environments, each with its own `reasonRequired` flag, on or off. */
+      reasonRequiredEnvironments: components["schemas"]["ReasonRequiredEnvironmentModel"][];
+      /** @description Whether Feature Flags and Settings must have a hint. Always false: Confeature does not support this preference yet. */
+      mandatorySettingHint: boolean;
+      /** @description Whether changes need an approval. Always false: Confeature has no approval flow. Carried for wire parity with ConfigCat. */
+      approveRequired: boolean;
+      /** @description The Product's Environments, each with `approveRequired` false. */
+      approveRequiredEnvironments: components["schemas"]["ApproveRequiredEnvironmentModel"][];
+    };
+    /** @description One Environment of an `UpdatePreferencesRequest`. As in ConfigCat's model, no field is marked required, but an entry without both is refused with a 400. Other fields, such as the `environmentName` that the GET answers, are ignored. */
+    UpdateReasonRequiredEnvironmentModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Environment.
+       */
+      environmentId?: string;
+      /** @description Whether a change note is required in this Environment. */
+      reasonRequired?: boolean;
+    };
+    /** @description One Environment of an `UpdatePreferencesRequest`. As in ConfigCat's model, no field is marked required, but an entry without both is refused with a 400. Other fields, such as the `environmentName` that the GET answers, are ignored. */
+    UpdateApproveRequiredEnvironmentModel: {
+      /**
+       * Format: uuid
+       * @description Identifier of the Environment.
+       */
+      environmentId?: string;
+      /** @description Only false is accepted: Confeature has no approval flow. */
+      approveRequired?: boolean;
+    };
+    /** @description The preferences to change, as ConfigCat's model. A field that is absent or null keeps its value. The model that the GET answers can be sent back as it is. */
+    UpdatePreferencesRequest: {
+      /** @description Whether a change note is required for the changes in the whole Product. */
+      reasonRequired?: boolean | null;
+      /** @description Only `camelCase` is accepted for now. */
+      keyGenerationMode?: components["schemas"]["KeyGenerationMode"] | null;
+      /** @description Only false is accepted for now. */
+      showVariationId?: boolean | null;
+      /** @description Only false is accepted for now. */
+      mandatorySettingHint?: boolean | null;
+      /** @description The Environments whose flag to set. One that is left out keeps its flag. */
+      reasonRequiredEnvironments?:
+        | components["schemas"]["UpdateReasonRequiredEnvironmentModel"][]
+        | null;
+      /** @description Only false is accepted: Confeature has no approval flow. */
+      approveRequired?: boolean | null;
+      /** @description Only entries whose `approveRequired` is false are accepted. */
+      approveRequiredEnvironments?:
+        | components["schemas"]["UpdateApproveRequiredEnvironmentModel"][]
+        | null;
     };
     /**
      * @description The evaluation version of a Config. Aligned 1:1 with ConfigCat's `EvaluationVersion` (configcat-publicapi-node-client/model/ evaluation-version.ts). Confeature defaults new Configs to `v2` and supports `v1` Configs.
@@ -3953,7 +4064,7 @@ export interface components {
       description: string | null;
       /** @description The order of the Environment represented on the dashboard. Determined from an ascending sequence of integers. */
       order: number;
-      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings are saved within this Environment. Set with PATCH /v1/environments/{environmentId} (a Confeature addition; ConfigCat sets it through POST /v1/products/{productId}/preferences). */
+      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings are saved within this Environment. Set with POST /v1/products/{productId}/preferences, as in ConfigCat, or with PATCH /v1/environments/{environmentId} (a Confeature addition). */
       reasonRequired: boolean;
       /** @description Whether changes need an approval. Always false: Confeature has no approval flow. Carried for wire parity with ConfigCat. */
       approveRequired: boolean;
@@ -3979,7 +4090,7 @@ export interface components {
       description?: string | null;
       /** @description The order of the Environment represented on the dashboard. */
       order?: number | null;
-      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings are saved within this Environment. A Confeature addition: ConfigCat sets this flag through POST /v1/products/{productId}/preferences (reasonRequiredEnvironments), not on the environment update body. */
+      /** @description Determines whether a mandatory reason must be given every time the Feature Flags or Settings are saved within this Environment. A Confeature addition: ConfigCat sets this flag only through POST /v1/products/{productId}/preferences (reasonRequiredEnvironments), which Confeature serves too. */
       reasonRequired?: boolean;
       /** @description The change note for the audit log. Required (400 reason_required) when the environment or its product requires a reason for changes. A Confeature addition: a ConfigCat client omits it. */
       reason?: string;
@@ -4732,6 +4843,7 @@ export interface components {
       | "productOwnershipTransferred"
       | "productDeleted"
       | "productsReordered"
+      | "productPreferencesUpdated"
       | "teamMemberInvited"
       | "teamMemberInvitationRevoked"
       | "teamMemberJoined"
@@ -7260,6 +7372,144 @@ export interface operations {
       };
       /** @description Product not found. */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+    };
+  };
+  getProductPreferences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The identifier of the Product. */
+        productId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Product's preferences. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PreferencesModel"];
+        };
+      };
+      /** @description The product id is not a UUID. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid bearer token. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The token lacks product:read. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Product not found. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      429: components["responses"]["TooManyAttempts"];
+    };
+  };
+  updateProductPreferences: {
+    parameters: {
+      query?: {
+        /** @description The change note for the audit log. Never required here. A Confeature addition: a ConfigCat client omits it. */
+        reason?: string;
+      };
+      header?: never;
+      path: {
+        /** @description The identifier of the Product. */
+        productId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdatePreferencesRequest"];
+      };
+    };
+    responses: {
+      /** @description The Product's preferences after the update. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PreferencesModel"];
+        };
+      };
+      /** @description `bad_request`: a field of the wrong type, a list of more than 1000 entries, or an entry whose flag is missing or whose `environmentId` is missing, given twice in one list, or not an Environment of the Product. An unknown Environment and one of another Product or Organization get the same body. `unsupported_preference`: a preference that Confeature does not support yet is given another value than the GET answers. The message names the field. Nothing is written. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. Also `audit_quota_exceeded` if this write would exceed the audit quota. The write is rolled back. Do not retry automatically. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Missing or invalid bearer token. */
+      401: {
+        headers: {
+          "WWW-Authenticate": components["headers"]["BasicChallenge"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description The token lacks product:write, or environment:write when `reasonRequiredEnvironments` has an entry. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description Product not found. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description `payload_too_large`: the body is over 1 MiB. It is not read. */
+      413: {
         headers: {
           [name: string]: unknown;
         };
