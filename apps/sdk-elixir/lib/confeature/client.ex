@@ -359,7 +359,7 @@ defmodule Confeature.Client do
         {:reply, {:ready, result}, state}
 
       ms ->
-        {:reply, {:wait, ms}, state}
+        {:reply, {:wait, self(), ms}, state}
     end
   end
 

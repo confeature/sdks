@@ -13,9 +13,9 @@ defmodule Confeature.Internal.InitialPoll do
       {:ready, result} ->
         result
 
-      {:wait, ms} ->
-        :ok = GenServer.call(client, :await_config, ms + 5_000)
-        GenServer.call(client, request)
+      {:wait, pid, ms} ->
+        :ok = GenServer.call(pid, :await_config, ms + 5_000)
+        GenServer.call(pid, request)
     end
   end
 

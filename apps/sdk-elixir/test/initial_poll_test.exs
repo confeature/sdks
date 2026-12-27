@@ -64,6 +64,30 @@ defmodule Confeature.InitialPollTest do
     refute_received {:download, _}
   end
 
+  test "a waiting read stays with its client when the name is reassigned" do
+    name = __MODULE__.NamedClient
+    pid = start_client(5, name: name)
+    assert_receive {:download, worker}, 2_000
+    read = Task.async(fn -> Client.get_value(name, "flag", false) end)
+    await_join(pid, 1, 0)
+    Process.unregister(name)
+
+    replacement =
+      start_supervised!(
+        {Client,
+         name: name,
+         sdk_key: TestHelpers.sample_sdk_key(),
+         cache_directory: :memory,
+         polling_mode: PollingMode.manual_poll()},
+        id: :replacement
+      )
+
+    assert Process.whereis(name) == replacement
+    send(worker, :serve)
+    assert Task.await(read)
+    refute Client.get_value(name, "flag", false)
+  end
+
   test "a stalled request releases readers even at the default call timeout" do
     started = System.monotonic_time(:millisecond)
     pid = start_client(5)
