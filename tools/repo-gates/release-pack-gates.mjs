@@ -29,6 +29,17 @@ export const RELEASE_PACK_GATES = {
       },
     ],
   },
+  "hex-version": {
+    script: "tools/sdk-pack/check-hex-version.sh",
+    homes: [
+      {
+        file: ".github/workflows/sdk-publish.yml",
+        before: "Pack the release artifact (mix hex.build, the dry run)",
+        perJob: true,
+        direct: true,
+      },
+    ],
+  },
   "check:hex-tarball": {
     // The Hex package is the unit the resolver accepted (#909): named
     // <name>-<version>.tar, tarball format 3 with exactly its four entries,

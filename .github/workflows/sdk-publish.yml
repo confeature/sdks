@@ -48,7 +48,7 @@ env:
   # 27); OTP's exact version has up to four parts.
   OTP_VERSION: "27.3.4.19"
   ELIXIR_VERSION: "1.17.3"
-  HEX_VERSION: "2.6.0"
+  HEX_VERSION: "2.8.0"
   # The JVM SDKs' repository (#902): the R2 bucket MAVEN_BUCKET, served at
   # MAVEN_URL. Not Maven Central, which since 2026-10-01 asks a paid tier of a
   # service-dependent SDK.
@@ -1076,7 +1076,7 @@ jobs:
           install-rebar: false
 
       - name: Install the pinned Hex
-        run: mix local.hex "${HEX_VERSION}" --force
+        run: bash tools/sdk-pack/check-hex-version.sh
 
       # No deps.get: hex.build reads mix.exs only, compiles nothing.
       - name: Pack the release artifact (mix hex.build, the dry run)
