@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
 import type { operations } from "@confeature/contract/api";
 import { ApiError, retryAfterSeconds } from "../../api/client.ts";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import { CliError } from "../errors.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
 import { openReadSession, type ReadDeps, requireOption, withSession } from "../read.ts";
@@ -103,7 +103,7 @@ const INVITATION_COLUMNS: Column<Invitation>[] = [
  * call (R8).
  */
 export async function runMemberLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["org-id"] });
+  const flags = parseOptions(ctx.args, "member ls", { string: ["org-id"] });
   const organizationId = requireOption(flags["org-id"], "--org-id", "member ls");
 
   const session = await openReadSession(ctx, deps);
@@ -158,17 +158,14 @@ export async function runMemberLs(ctx: RunContext, deps: ReadDeps = {}): Promise
  * `Retry-After` gives. The bearer token is NEVER printed.
  */
 export async function runMemberInvite(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, {
-    // `email` is declared a `string` flag AND `collect`ed so a repeated flag
-    // yields a string[] and an ABSENT flag defaults to `[]` (collect-without-
-    // string would leave it `undefined`).
-    string: ["email", "permission-group"],
-    collect: ["email"],
+  const flags = parseOptions(ctx.args, "member invite", {
+    string: ["permission-group"],
+    repeated: ["email"],
   });
 
-  // `--email` is repeatable; `collect` yields a string[] (empty when the flag is
-  // absent). Trim + drop blanks so `--email "  "` never reaches the wire.
-  const emails = (flags.email as string[])
+  // `--email` is repeatable, `[]` when absent. Trim + drop blanks so
+  // `--email "  "` never reaches the wire.
+  const emails = flags.email
     .map((value) => value.trim())
     .filter((value) => value.length > 0);
   if (emails.length === 0) {
@@ -264,7 +261,7 @@ function parsePermissionGroup(raw: string | undefined): number {
  * error naming it (R9); logged-out short-circuits with NO network call (R8).
  */
 export async function runInvitationLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["org-id"] });
+  const flags = parseOptions(ctx.args, "member invitation ls", { string: ["org-id"] });
   const organizationId = requireOption(flags["org-id"], "--org-id", "member invitation ls");
 
   const session = await openReadSession(ctx, deps);
@@ -306,7 +303,10 @@ export async function runInvitationLs(ctx: RunContext, deps: ReadDeps = {}): Pro
  * network call, so a logged-out or unconfirmed revoke is always a clean no-op.
  */
 export async function runInvitationRm(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["invitation-id"], boolean: ["yes"] });
+  const flags = parseOptions(ctx.args, "member invitation rm", {
+    string: ["invitation-id"],
+    boolean: ["yes"],
+  });
   const invitationId = requireOption(
     flags["invitation-id"],
     "--invitation-id",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { RunContext } from "./registry.ts";
 import type { Leaf } from "./registry.ts";
 import { clearToken, readToken } from "../../auth/credentials.ts";
@@ -29,6 +30,7 @@ export interface LogoutDeps {
 }
 
 export async function runLogout(ctx: RunContext, deps: LogoutDeps = {}): Promise<ExitCode> {
+  parseOptions(ctx.args, "logout", {}); // takes none
   const config = await resolveConfig(ctx.globals);
   const read = deps.readToken ?? readToken;
   const clear = deps.clearToken ?? clearToken;

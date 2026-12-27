@@ -14,7 +14,7 @@
  *   R2  — show renders the value + type for the env.
  *   R3  — string/int/double coercion happy paths.
  *   R4  — a wrong-type `--value` is a usage error with NO PUT.
- *   R9  — `--reason` is placed in the PUT body (client side).
+ *   R9  — `--reason` is sent as the `reason` query parameter, not in the PUT body (#893).
  *   R10 — logged-out → NotLoggedInError, NO network call.
  *   R11 — a missing required option → usage error naming it.
  *   R13 — `--json` emits stable machine-readable JSON.
@@ -611,8 +611,7 @@ Deno.test("flag value update: wrong-type --value → usage error, NO write (R4)"
           "darkMode",
           "--environment-id",
           "env-1",
-          "--value",
-          raw,
+          `--value=${raw}`,
         ]),
         { readToken: () => Promise.resolve("tok"), fetch },
       );
@@ -633,7 +632,7 @@ Deno.test("flag value update: wrong-type --value → usage error, NO write (R4)"
   }
 });
 
-Deno.test("flag value update: --reason is placed in the PUT body (R9)", async () => {
+Deno.test("flag value update: --reason is the query parameter of the PUT, not in its body (R9, #893)", async () => {
   const { io } = captureIo();
   const { fetch, calls } = recordingFetch((call) => {
     if (call.method === "GET") return jsonResponse(200, settingValue(true, "boolean"));
@@ -653,13 +652,38 @@ Deno.test("flag value update: --reason is placed in the PUT body (R9)", async ()
       "--value",
       "false",
       "--reason",
-      "disabling for the incident",
+      "disabling for the incident & more",
     ]),
     { readToken: () => Promise.resolve("tok"), fetch },
   );
 
   const put = calls.find((c) => c.method === "PUT");
-  assertEquals((put!.body as { reason: unknown }).reason, "disabling for the incident");
+  assertEquals(new URL(put!.url).searchParams.get("reason"), "disabling for the incident & more");
+  assertEquals("reason" in (put!.body as object), false);
+});
+
+Deno.test("flag value update: a network error never prints the reason (R14, #893)", async () => {
+  const { io } = captureIo();
+  const fetch = (url: string, init: RequestInit = {}) =>
+    (init.method ?? "GET").toUpperCase() === "GET"
+      ? Promise.resolve(jsonResponse(200, settingValue(true, "boolean")))
+      : Promise.reject(new TypeError(`error sending request for url (${url}): closed`));
+  let thrown: unknown;
+  try {
+    await runFlagValue(
+      ctx(
+        io,
+        "update --config-id cfg-1 --key k --environment-id env-1 --value false --reason hush(it)"
+          .split(" "),
+      ),
+      { readToken: () => Promise.resolve("tok"), fetch },
+    );
+  } catch (error) {
+    thrown = error;
+  }
+  const { message } = thrown as Error;
+  assertStringIncludes(message, "could not reach the API");
+  assertEquals(message.includes("hush"), false, message);
 });
 
 // ── flag value show (R2 / R13) ────────────────────────────────────────────────

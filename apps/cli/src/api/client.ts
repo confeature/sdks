@@ -215,8 +215,8 @@ export class ApiClient {
    * checked against the contract by the path. A non-OK status throws
    * {@link ApiError} (401 → `AUTH`).
    *
-   * SECURITY: the body is serialised straight into the request — it is NEVER
-   * written to a log sink (the value/reason flow only through the wire).
+   * SECURITY: the body and the query go straight into the request. Neither is
+   * written to a log sink, a {@link NetworkError} included.
    */
   put<TRes>(...call: ApiCall<"put">): Promise<TRes> {
     return this.#json<TRes>("put", call);
@@ -299,7 +299,8 @@ export class ApiClient {
       res = await this.#fetch(url, { ...init, headers });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new NetworkError(detail);
+      // The runtime can quote the URL, whose query holds the user's change note.
+      throw new NetworkError(detail.replace(/\?\S*/g, ""));
     }
 
     const body = (await parseJsonBody(res)) as T;

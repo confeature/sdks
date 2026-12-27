@@ -113,7 +113,20 @@ const CALLS: [string, string, (c: ApiClient) => Promise<unknown>][] = [
     `/v1/products${`?organizationId=${enc(o)}`}`,
     (x) => x.get("/v1/products", { query: { organizationId: o } }),
   ],
-  ["product create", "/v1/products", (x) => x.post("/v1/products", { body: { name: "n" } })],
+  [
+    "product create, in a named organization",
+    `/v1/organizations/${enc(o)}/products`,
+    (x) =>
+      x.post("/v1/organizations/{organizationId}/products", {
+        path: { organizationId: o },
+        body: { name: "n" },
+      }),
+  ],
+  [
+    "product create, in the session's organization",
+    "/v1/products",
+    (x) => x.post("/v1/products", { body: { name: "n" } }),
+  ],
   [
     "product update",
     `/v1/products/${enc(p)}`,
@@ -220,11 +233,23 @@ const CALLS: [string, string, (c: ApiClient) => Promise<unknown>][] = [
       }),
   ],
   [
-    "flag value: the v1 write",
+    "flag value: the v1 write, with a reason",
+    `/v1/environments/${enc(e)}` + `/configs/${enc(c)}` + `/settings/${enc(k)}/value` +
+    `?reason=${enc(r)}`,
+    (x) =>
+      x.put("/v1/environments/{environmentId}/configs/{configId}/settings/{key}/value", {
+        path: { environmentId: e, configId: c, key: k },
+        query: { reason: r },
+        body: { value: true, settingType: "boolean", rolloutRules: [], rolloutPercentageItems: [] },
+      }),
+  ],
+  [
+    "flag value: the v1 write, no reason",
     `/v1/environments/${enc(e)}` + `/configs/${enc(c)}` + `/settings/${enc(k)}/value`,
     (x) =>
       x.put("/v1/environments/{environmentId}/configs/{configId}/settings/{key}/value", {
         path: { environmentId: e, configId: c, key: k },
+        query: { reason: undefined },
         body: { value: true, settingType: "boolean", rolloutRules: [], rolloutPercentageItems: [] },
       }),
   ],
@@ -327,7 +352,7 @@ const CALLS: [string, string, (c: ApiClient) => Promise<unknown>][] = [
 Deno.test("#1188: every command's URL is byte-identical to the one it built by hand", async () => {
   // MUTATION (applied, #1188): encoding a path value with `encodeURI`, or a
   // query value with `URLSearchParams` (`+` for a space), fails these rows.
-  assertEquals(CALLS.length, 37, "one row per call site, and per optional query and slot");
+  assertEquals(CALLS.length, 39, "one row per call site, and per optional query and slot");
   for (const [label, before, call] of CALLS) {
     assertEquals(await urlOf(call), `${BASE}${before}`, label);
   }

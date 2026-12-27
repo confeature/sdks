@@ -2,6 +2,7 @@
 
 import type { operations } from "@confeature/contract/api";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
 import { openReadSession, type ReadDeps, withSession } from "../read.ts";
 import { type Column, renderTable } from "../table.ts";
@@ -27,6 +28,7 @@ const ORG_COLUMNS: Column<Organization>[] = [
 ];
 
 export async function runOrgLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
+  parseOptions(ctx.args, "org ls", {}); // takes none
   const session = await openReadSession(ctx, deps);
   const orgs = await withSession(
     session,

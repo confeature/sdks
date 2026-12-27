@@ -143,14 +143,26 @@ const ENVIRONMENT_PATH = "/v1/environments/env-1";
 
 // ── product create ────────────────────────────────────────────────────────────
 
-Deno.test("product create: POSTs createProduct with {name} + bearer (success)", async () => {
-  const { io, out } = captureIo();
-  const { fetch, calls } = recordingFetch((call) => {
-    if (call.method === "POST" && call.url.endsWith(PRODUCTS_PATH)) {
-      return jsonResponse(201, product());
+const ORGS_PATH = "/v1/organizations";
+const ORG_PRODUCTS_PATH = "/v1/organizations/org-1/products";
+
+/** The api for `product create`: the person's organizations, and both create routes. */
+function createApi(orgs: unknown[], created = product()) {
+  return recordingFetch((call) => {
+    const { pathname } = new URL(call.url);
+    if (call.method === "GET" && pathname === ORGS_PATH) return jsonResponse(200, orgs);
+    if (call.method === "POST" && (pathname === PRODUCTS_PATH || pathname === ORG_PRODUCTS_PATH)) {
+      return jsonResponse(201, created);
     }
     return jsonResponse(404, { error: "not_found" });
   });
+}
+
+const steps = (calls: Call[]) => calls.map((c) => `${c.method} ${new URL(c.url).pathname}`);
+
+Deno.test("product create: with one organization, creates in it by its id (#893)", async () => {
+  const { io, out } = captureIo();
+  const { fetch, calls } = createApi([ORG]);
 
   const code = await runProductCreate(
     ctx(io, ["--name", "Web App"]),
@@ -158,33 +170,96 @@ Deno.test("product create: POSTs createProduct with {name} + bearer (success)", 
   );
 
   assertEquals(code, ExitCode.OK);
-  assertEquals(calls.length, 1);
-  assertEquals(calls[0]!.method, "POST");
-  assertStringIncludes(calls[0]!.url, PRODUCTS_PATH);
-  assertEquals(calls[0]!.auth, "Bearer tok");
-  assertEquals((calls[0]!.body as { name: unknown }).name, "Web App");
+  assertEquals(steps(calls), [`GET ${ORGS_PATH}`, `POST ${ORG_PRODUCTS_PATH}`]);
+  assertEquals(calls.map((c) => c.auth), ["Bearer tok", "Bearer tok"]);
+  assertEquals(calls[1]!.body, { name: "Web App" });
 
   const text = out.join("\n");
   assertStringIncludes(text, "p-1");
   assertStringIncludes(text, "Web App");
 });
 
+Deno.test("product create: --organization-id names the organization, no list is read (#893)", async () => {
+  // `--org-id` is the spelling of `member ls`.
+  for (const option of ["--organization-id", "--org-id"]) {
+    const { io, out } = captureIo();
+    const { fetch, calls } = createApi([]);
+
+    await runProductCreate(
+      ctx(io, ["--name", "Web App", option, "org-1"]),
+      { readToken: () => Promise.resolve("tok"), fetch },
+    );
+
+    assertEquals(steps(calls), [`POST ${ORG_PRODUCTS_PATH}`], option);
+    assertEquals(calls[0]!.body, { name: "Web App" });
+    assertStringIncludes(out.join("\n"), "Acme Inc");
+  }
+});
+
+Deno.test("product create: several organizations or none, the session's one is used (#893)", async () => {
+  for (const orgs of [[ORG, { organizationId: "org-2", name: "Other" }], []]) {
+    const { io } = captureIo();
+    const { fetch, calls } = createApi(orgs);
+
+    await runProductCreate(
+      ctx(io, ["--name", "Web App"]),
+      { readToken: () => Promise.resolve("tok"), fetch },
+    );
+
+    assertEquals(steps(calls), [`GET ${ORGS_PATH}`, `POST ${PRODUCTS_PATH}`]);
+    assertEquals(calls[1]!.body, { name: "Web App" });
+  }
+});
+
+Deno.test("product create: an unknown --organization-id is an error, with no other create (#893)", async () => {
+  const { io } = captureIo();
+  const { fetch, calls } = createApi([ORG]);
+  let thrown: unknown;
+  try {
+    await runProductCreate(
+      ctx(io, ["--name", "Web App", "--organization-id", "org-9"]),
+      { readToken: () => Promise.resolve("tok"), fetch },
+    );
+  } catch (error) {
+    thrown = error;
+  }
+  assertEquals(thrown instanceof CliError, true);
+  assertEquals(steps(calls), ["POST /v1/organizations/org-9/products"]);
+});
+
+Deno.test("product create: a blank --organization-id is a USAGE error, no network call (#893)", async () => {
+  const { io } = captureIo();
+  const trip = trippingFetch();
+  let thrown: unknown;
+  try {
+    await runProductCreate(ctx(io, ["--name", "Web App", "--organization-id", " "]), {
+      readToken: () => Promise.resolve("tok"),
+      fetch: trip.fetch,
+    });
+  } catch (error) {
+    thrown = error;
+  }
+  assertEquals((thrown as CliError).exitCode, ExitCode.USAGE);
+  assertStringIncludes((thrown as CliError).message, "--organization-id");
+  assertEquals(trip.called(), false);
+});
+
 Deno.test("product create: --name is TRIMMED before it is placed in the body", async () => {
   const { io } = captureIo();
-  const { fetch, calls } = recordingFetch(() => jsonResponse(201, product()));
+  const { fetch, calls } = createApi([ORG]);
 
   await runProductCreate(
     ctx(io, ["--name", "  Web App  "]),
     { readToken: () => Promise.resolve("tok"), fetch },
   );
 
-  assertEquals((calls[0]!.body as { name: unknown }).name, "Web App");
+  assertEquals((calls.at(-1)!.body as { name: unknown }).name, "Web App");
 });
 
 Deno.test("product create: --json emits the created ProductModel", async () => {
   const { io, out } = captureIo();
   const created = product({ productId: "p-7" });
-  const { fetch } = recordingFetch(() => jsonResponse(201, created));
+  const { fetch } = createApi([ORG], created);
 
   const code = await runProductCreate(
     ctx(io, ["--name", "Web App"], { outputJson: true }),
@@ -249,7 +324,7 @@ Deno.test("product create: empty-after-trim --name → USAGE error, NO network c
 
 Deno.test("product create: never prints the bearer token", async () => {
   const { io, out, err } = captureIo();
-  const { fetch } = recordingFetch(() => jsonResponse(201, product()));
+  const { fetch } = createApi([ORG]);
   await runProductCreate(
     ctx(io, ["--name", "Web App"]),
     { readToken: () => Promise.resolve("SECRET-BEARER"), fetch },

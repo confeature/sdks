@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Leaf, RunContext } from "./registry.ts";
 import { clearToken, readToken } from "../../auth/credentials.ts";
 import { resolveConfig } from "../../config/resolve.ts";
@@ -35,6 +36,7 @@ export interface WhoamiDeps {
 }
 
 export async function runWhoami(ctx: RunContext, deps: WhoamiDeps = {}): Promise<ExitCode> {
+  parseOptions(ctx.args, "whoami", {}); // takes none
   const config = await resolveConfig(ctx.globals);
   const read = deps.readToken ?? readToken;
   const clear = deps.clearToken ?? clearToken;

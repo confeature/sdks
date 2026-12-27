@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
+import { looksLikeOption } from "./options.ts";
 
 /**
  * The global flags recognised at every level of the command tree, parsed
@@ -22,44 +22,77 @@ export interface Globals {
   apiUrl?: string;
 }
 
-/** Result of parsing argv: the resolved {@link Globals} plus the positional path. */
+/** Result of parsing argv: the resolved {@link Globals} plus everything else. */
 export interface ParsedArgs {
   globals: Globals;
-  /** Positional argv (the `<group> <leaf> …` path) with global flags removed. */
-  positionals: string[];
+  /**
+   * argv with the global flags removed, in order: the `<group> <leaf> …` path,
+   * then the command's own options, which each leaf parses itself.
+   */
+  args: string[];
 }
 
+const SWITCHES: Record<string, "help" | "version" | "outputJson"> = {
+  "--help": "help",
+  "-h": "help",
+  "--version": "version",
+  "-V": "version",
+  "--json": "outputJson",
+};
+/** The one switch the commands declare: no value follows it. */
+const COMMAND_SWITCH = "--yes";
+const OPTIONS: Record<string, "profile" | "apiUrl"> = {
+  "--profile": "profile",
+  "--api-url": "apiUrl",
+};
+
 /**
- * Parse global flags out of `argv`, returning the resolved globals and the
- * remaining positional path. Global flags are recognised wherever they appear
- * (C16) — `parseArgs` collects them regardless of position — and take
- * precedence over leaf args at parse time.
+ * Take the global flags out of `argv` wherever they appear (C16) and return
+ * the rest untouched.
  *
- * Unknown flags are tolerated here (collected, ignored): the router decides
- * usage errors based on the positional path, and later slices own per-leaf
- * flag validation.
+ * An option of the command keeps the token after it, whatever it looks like;
+ * `parseOptions` then refuses one that is not a value. So `--reason "$TEXT"`
+ * with a text like `--api-url=https://…` is a USAGE error: it can never choose
+ * the host that receives the token (#893).
+ *
+ * `--json=false` turns a switch off. A `--profile` or `--api-url` with no
+ * value is the empty string, which the config resolver refuses. After a bare
+ * `--`, nothing is read as a global flag; the command still reads its options
+ * there, the only form that worked up to 0.7.0.
  */
 export function parseGlobals(argv: string[]): ParsedArgs {
-  const parsed = parseArgs(argv, {
-    boolean: ["help", "version", "json"],
-    string: ["profile", "api-url"],
-    alias: { h: "help", V: "version" },
-  });
+  const globals: Globals = { help: false, version: false, outputJson: false };
+  const args: string[] = [];
 
-  const positionals = parsed._.map((value) => String(value));
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === "--") {
+      args.push(...argv.slice(i + 1));
+      break;
+    }
+    const equals = token.indexOf("=");
+    const name = equals === -1 ? token : token.slice(0, equals);
+    const inline = equals === -1 ? undefined : token.slice(equals + 1);
 
-  const globals: Globals = {
-    help: parsed.help === true,
-    version: parsed.version === true,
-    outputJson: parsed.json === true,
-  };
-
-  if (typeof parsed.profile === "string") {
-    globals.profile = parsed.profile;
+    if (Object.hasOwn(SWITCHES, name)) {
+      globals[SWITCHES[name]!] = inline !== "false";
+    } else if (Object.hasOwn(OPTIONS, name)) {
+      const next = argv[i + 1];
+      if (inline === undefined && next !== undefined && !looksLikeOption(next)) {
+        globals[OPTIONS[name]!] = next;
+        i++;
+      } else {
+        globals[OPTIONS[name]!] = inline ?? "";
+      }
+    } else {
+      args.push(token);
+      const takesValue = looksLikeOption(token) && inline === undefined &&
+        token !== COMMAND_SWITCH;
+      if (takesValue && i + 1 < argv.length && argv[i + 1] !== "--") {
+        args.push(argv[++i]!);
+      }
+    }
   }
-  if (typeof parsed["api-url"] === "string") {
-    globals.apiUrl = parsed["api-url"];
-  }
 
-  return { globals, positionals };
+  return { globals, args };
 }

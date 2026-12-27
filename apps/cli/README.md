@@ -13,6 +13,14 @@ tree, deterministic configuration, and a secure credential store. Browser device
 `flag value` uses ConfigCat's v2 value API by `settingId`, and an update replaces only the default
 value, so every targeting rule and percentage option is kept (#817).
 
+A v1 value write sends `--reason` as the `reason` query parameter, as a v2 one does (#893).
+
+`product create --name <name> [--organization-id <id>]` creates the product in the organization the
+option names, or in yours when you belong to only one (#893). With several and no option, the api
+creates it in the organization your session acts in. `org ls` prints the ids. Your session acts in
+one organization: in a product created in another one, adding a config or an environment, renaming
+and deleting answer `404`.
+
 `member invite --email <addr> [--email <addr> …]` asks the api to email each address a single-use
 invitation link, valid for 7 days, as ConfigCat does. The api answers `204` and never returns the
 link, so the command prints one line, `Invitations sent to 2 addresses.` (`{}` under `--json`).
@@ -34,6 +42,10 @@ deno task run -- logout        # revoke the token server-side + clear it locally
 deno task run -- flag ls --config-id <id>   # the config's feature flags
 deno task run -- member invite --email <addr>   # email an invitation (repeat --email)
 ```
+
+A command refuses an option it does not know, an option without its value and an extra word. Write a
+value that starts with a dash with an equals sign: `--reason=-text`. In a script, always use that
+form for text you do not control: `--reason="$TEXT"`.
 
 ## Configure
 

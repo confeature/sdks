@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
 import type { operations } from "@confeature/contract/api";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
+import type { ApiClient } from "../../api/client.ts";
 import {
   openReadSession,
   type ReadDeps,
@@ -49,6 +50,7 @@ const PRODUCT_COLUMNS: Column<Product>[] = [
 ];
 
 export async function runProductLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
+  parseOptions(ctx.args, "product ls", {}); // takes none
   const session = await openReadSession(ctx, deps);
 
   const products = await withSession(session, async (client) => {
@@ -82,28 +84,51 @@ export async function runProductLs(ctx: RunContext, deps: ReadDeps = {}): Promis
   return ExitCode.OK;
 }
 
+/** The person's organization when there is exactly one, `undefined` otherwise. */
+async function onlyOrganizationId(client: ApiClient): Promise<string | undefined> {
+  const orgs = await client.get<OrganizationList>("/v1/organizations");
+  return orgs.length === 1 ? orgs[0]!.organizationId : undefined;
+}
+
 /**
- * `product create --name <name>` — create a product in the caller's active
- * organization (#678). Mirrors `configcat-cli`'s `product create`.
+ * `product create --name <name> [--organization-id <id>]` — create a product
+ * (#678). Mirrors `configcat-cli`'s `product create`.
  *
- * Calls `POST /v1/products` with `{ name }`. `--name` is stored TRIMMED and an
+ * Calls ConfigCat's `POST /v1/organizations/{organizationId}/products` with
+ * `{ name }` when `--organization-id` names the organization, or when the
+ * person belongs to only one (`GET /v1/organizations`). With several and no
+ * option, it does not guess: `POST /v1/products` creates in the organization
+ * the session acts in (#893). `--name` is stored TRIMMED and an
  * empty-after-trim name is a USAGE error with NO network call (the same
  * trimming discipline `flag create` uses). `--json` prints the created
- * `ProductModel`; the human surface is a confirmation + (id, name). A missing
+ * `ProductModel`; the human surface is a confirmation + (id, name, organization). A missing
  * `--name` is a USAGE error naming it; logged-out short-circuits with NO
  * network call.
  */
 export async function runProductCreate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["name"] });
+  // `--org-id` is how `member ls` spells it.
+  const flags = parseOptions(ctx.args, "product create", {
+    string: ["name", "organization-id"],
+    alias: { "org-id": "organization-id" },
+  });
   const name = requireName(flags.name, "product create");
+  // Absent is allowed; given but blank is a USAGE error, never "no option".
+  const named = flags["organization-id"] === undefined
+    ? undefined
+    : requireOption(flags["organization-id"], "--organization-id", "product create");
 
   const session = await openReadSession(ctx, deps);
 
   const body: CreateProductBody = { name };
-  const created = await withSession(
-    session,
-    (client) => client.post<CreatedProduct>("/v1/products", { body }),
-  );
+  const created = await withSession(session, async (client) => {
+    const organizationId = named ?? await onlyOrganizationId(client);
+    return organizationId === undefined
+      ? client.post<CreatedProduct>("/v1/products", { body })
+      : client.post<CreatedProduct>("/v1/organizations/{organizationId}/products", {
+        path: { organizationId },
+        body,
+      });
+  });
 
   if (session.outputJson) {
     ctx.io.out(JSON.stringify(created));
@@ -115,6 +140,7 @@ export async function runProductCreate(ctx: RunContext, deps: ReadDeps = {}): Pr
     renderPairs([
       ["ID", created.productId],
       ["NAME", created.name],
+      ["ORG", created.organization.name],
     ]),
   );
   return ExitCode.OK;
@@ -133,7 +159,7 @@ export async function runProductCreate(ctx: RunContext, deps: ReadDeps = {}): Pr
  * short-circuits with NO network call (R8).
  */
 export async function runProductUpdate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["product-id", "name"] });
+  const flags = parseOptions(ctx.args, "product update", { string: ["product-id", "name"] });
   const productId = requireOption(flags["product-id"], "--product-id", "product update");
   const name = requireName(flags.name, "product update");
 
@@ -175,7 +201,10 @@ export async function runProductUpdate(ctx: RunContext, deps: ReadDeps = {}): Pr
  * network call.
  */
 export async function runProductDelete(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["product-id"], boolean: ["yes"] });
+  const flags = parseOptions(ctx.args, "product delete", {
+    string: ["product-id"],
+    boolean: ["yes"],
+  });
   const productId = requireOption(flags["product-id"], "--product-id", "product delete");
 
   // Resolve the session FIRST so logged-out still short-circuits with NO network
@@ -215,7 +244,7 @@ const lsLeaf: Leaf = {
 
 const createLeaf: Leaf = {
   name: "create",
-  summary: "Create a product (--name).",
+  summary: "Create a product (--name, optional --organization-id).",
   run: (ctx) => runProductCreate(ctx),
 };
 

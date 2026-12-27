@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
 import type { components, operations } from "@confeature/contract/api";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import { CliError } from "../errors.ts";
 import { type ApiClient, ApiError, retryAfterSeconds } from "../../api/client.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
@@ -145,14 +145,10 @@ function requireSettingType(raw: string | undefined, command: string): SettingTy
   return trimmed as SettingType;
 }
 
-// The v1 per-environment value envelope (shared by GET value / PUT value). The PUT
-// body additionally carries an optional `reason` (the mandatory-notes gate);
-// the generated `SettingValue` schema omits it (additive — a ConfigCat client
-// never sends it), so the write body extends the GET shape with it.
+// The v1 per-environment value envelope, shared by GET value and PUT value.
 type SettingValue = operations["getSettingValue"]["responses"][200]["content"]["application/json"];
 type SettingValuePutBody =
-  & operations["setSettingValue"]["requestBody"]["content"]["application/json"]
-  & { reason?: string };
+  operations["setSettingValue"]["requestBody"]["content"]["application/json"];
 /** The api's constant body for a value saved but not live yet (#879). */
 type ValueNotLive = components["schemas"]["ValueNotLive"];
 
@@ -174,7 +170,7 @@ const FLAG_COLUMNS: Column<FlagRow>[] = [
 ];
 
 export async function runFlagLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id"] });
+  const flags = parseOptions(ctx.args, "flag ls", { string: ["config-id"] });
   const configId = requireOption(flags["config-id"], "--config-id", "flag ls");
 
   const session = await openReadSession(ctx, deps);
@@ -334,10 +330,13 @@ function valueOf(read: ValueRead): TypedValue {
  *   percentage attribute stay as they are, by construction. The api applies
  *   it to the value it holds at write time, so a rule added between the read
  *   and the write is kept too. ConfigCat's CLI patches `/defaultValue` the same
- *   way. The change note is the `reason` query parameter there.
+ *   way.
  * - **v1**: a full-replace `PUT` of the value envelope, so the targeting read
- *   back above is sent unchanged. The api pins it empty today, and refuses a v1
- *   write on a value that has v2 rules.
+ *   back above is sent unchanged: leaving it out would delete the flag's rules.
+ *   The api refuses a v1 write on a value that has v2 rules.
+ *
+ * Both routes take the change note as ConfigCat's `reason` query parameter
+ * (#893).
  */
 async function writeValue(
   session: ReadSession,
@@ -368,11 +367,10 @@ async function writeValue(
     rolloutRules: read.body.rolloutRules,
     rolloutPercentageItems: read.body.rolloutPercentageItems,
   };
-  if (reason !== undefined) putBody.reason = reason;
   await withSession(session, (client) =>
     client.put<SettingValue>(
       "/v1/environments/{environmentId}/configs/{configId}/settings/{key}/value",
-      { path: read.path, body: putBody },
+      { path: read.path, query: { reason }, body: putBody },
     ));
 }
 
@@ -396,7 +394,9 @@ function renderPairs(pairs: [string, string][]): string {
  * (R11); logged-out short-circuits with NO network call (R10).
  */
 export async function runFlagValueShow(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id", "key", "environment-id"] });
+  const flags = parseOptions(ctx.args, "flag value show", {
+    string: ["config-id", "key", "environment-id"],
+  });
   const configId = requireOption(flags["config-id"], "--config-id", "flag value show");
   const key = requireOption(flags.key, "--key", "flag value show");
   const environmentId = requireOption(
@@ -447,7 +447,7 @@ export async function runFlagValueShow(ctx: RunContext, deps: ReadDeps = {}): Pr
  * the key / env / old→new value / live flag reach the output (R14).
  */
 export async function runFlagValueUpdate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, {
+  const flags = parseOptions(ctx.args, "flag value update", {
     string: ["config-id", "key", "environment-id", "value", "reason"],
   });
   const configId = requireOption(flags["config-id"], "--config-id", "flag value update");
@@ -545,7 +545,9 @@ export async function runFlagValueUpdate(ctx: RunContext, deps: ReadDeps = {}): 
  * succeeds.
  */
 export async function runFlagCreate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id", "key", "name", "type", "hint"] });
+  const flags = parseOptions(ctx.args, "flag create", {
+    string: ["config-id", "key", "name", "type", "hint"],
+  });
   const configId = requireOption(flags["config-id"], "--config-id", "flag create");
   const key = requireOption(flags.key, "--key", "flag create");
   const name = requireOption(flags.name, "--name", "flag create");
@@ -601,7 +603,9 @@ export async function runFlagCreate(ctx: RunContext, deps: ReadDeps = {}): Promi
  * short-circuits with NO network call (R8).
  */
 export async function runFlagUpdate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id", "key", "name", "hint"] });
+  const flags = parseOptions(ctx.args, "flag update", {
+    string: ["config-id", "key", "name", "hint"],
+  });
   const configId = requireOption(flags["config-id"], "--config-id", "flag update");
   const key = requireOption(flags.key, "--key", "flag update");
 
@@ -680,7 +684,10 @@ export async function runFlagUpdate(ctx: RunContext, deps: ReadDeps = {}): Promi
  * short-circuits with NO network call (R8).
  */
 export async function runFlagDelete(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id", "key"], boolean: ["yes"] });
+  const flags = parseOptions(ctx.args, "flag delete", {
+    string: ["config-id", "key"],
+    boolean: ["yes"],
+  });
   const configId = requireOption(flags["config-id"], "--config-id", "flag delete");
   const key = requireOption(flags.key, "--key", "flag delete");
 

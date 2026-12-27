@@ -2,8 +2,7 @@
 
 import { ExitCode } from "./exit.ts";
 import { CliError } from "./errors.ts";
-import { parseGlobals } from "./globals.ts";
-import type { Globals } from "./globals.ts";
+import { type Globals, parseGlobals } from "./globals.ts";
 import type { Leaf, Registry, RunContext } from "./commands/registry.ts";
 import { renderGroupHelp, renderLeafHelp, renderRootHelp } from "./help.ts";
 import { defaultIo, type Io } from "./io.ts";
@@ -32,7 +31,7 @@ export async function route(
   registry: Registry,
   io: Io = defaultIo,
 ): Promise<ExitCode> {
-  const { globals, positionals } = parseGlobals(argv);
+  const { globals, args } = parseGlobals(argv);
 
   // `--version` wins over everything (FR-001).
   if (globals.version) {
@@ -41,12 +40,12 @@ export async function route(
   }
 
   // No command path: root help (whether or not `--help` was passed).
-  if (positionals.length === 0) {
+  if (args.length === 0) {
     io.out(renderRootHelp(registry));
     return ExitCode.OK;
   }
 
-  const [first, second, ...rest] = positionals;
+  const [first, second, ...rest] = args;
 
   // Top-level command (e.g. `whoami`).
   const topLeaf = registry.topLevel.get(first);

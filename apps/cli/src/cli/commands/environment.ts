@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
 import type { operations } from "@confeature/contract/api";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
 import {
   openReadSession,
@@ -48,7 +48,7 @@ const ENVIRONMENT_COLUMNS: Column<Environment>[] = [
 ];
 
 export async function runEnvironmentLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["product-id"] });
+  const flags = parseOptions(ctx.args, "environment ls", { string: ["product-id"] });
   const productId = requireOption(flags["product-id"], "--product-id", "environment ls");
 
   const session = await openReadSession(ctx, deps);
@@ -88,7 +88,7 @@ export async function runEnvironmentCreate(
   ctx: RunContext,
   deps: ReadDeps = {},
 ): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["product-id", "name"] });
+  const flags = parseOptions(ctx.args, "environment create", { string: ["product-id", "name"] });
   const productId = requireOption(flags["product-id"], "--product-id", "environment create");
   const name = requireName(flags.name, "environment create");
 
@@ -134,7 +134,9 @@ export async function runEnvironmentUpdate(
   ctx: RunContext,
   deps: ReadDeps = {},
 ): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["environment-id", "name"] });
+  const flags = parseOptions(ctx.args, "environment update", {
+    string: ["environment-id", "name"],
+  });
   const environmentId = requireOption(
     flags["environment-id"],
     "--environment-id",
@@ -185,7 +187,10 @@ export async function runEnvironmentDelete(
   ctx: RunContext,
   deps: ReadDeps = {},
 ): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["environment-id"], boolean: ["yes"] });
+  const flags = parseOptions(ctx.args, "environment delete", {
+    string: ["environment-id"],
+    boolean: ["yes"],
+  });
   const environmentId = requireOption(
     flags["environment-id"],
     "--environment-id",

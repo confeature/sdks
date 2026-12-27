@@ -6,4 +6,4 @@
  * `--version` prints exactly this value, and the smoke test asserts against it.
  * A `cli-v<version>` release tag must match it (`scripts/release-version-check.ts`).
  */
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";

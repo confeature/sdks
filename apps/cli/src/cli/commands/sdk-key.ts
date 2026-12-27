@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
 import type { operations } from "@confeature/contract/api";
 import { ApiError } from "../../api/client.ts";
 import { CliError } from "../errors.ts";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
 import { openReadSession, type ReadDeps, requireOption, withSession } from "../read.ts";
 import { type Column, renderTable } from "../table.ts";
@@ -59,7 +59,7 @@ function sdkKeyRows(keys: SdkKeys): SdkKeyRow[] {
  * network call (R8).
  */
 export async function runSdkKeyLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id", "environment-id"] });
+  const flags = parseOptions(ctx.args, "sdk-key ls", { string: ["config-id", "environment-id"] });
   const configId = requireOption(flags["config-id"], "--config-id", "sdk-key ls");
   const environmentId = requireOption(flags["environment-id"], "--environment-id", "sdk-key ls");
 
@@ -99,7 +99,7 @@ export async function runSdkKeyLs(ctx: RunContext, deps: ReadDeps = {}): Promise
  * network call (R8) — the session is resolved BEFORE the confirmation gate.
  */
 export async function runSdkKeyRotate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, {
+  const flags = parseOptions(ctx.args, "sdk-key rotate", {
     string: ["config-id", "environment-id"],
     boolean: ["yes"],
   });
@@ -172,11 +172,12 @@ type Slot = (typeof SLOTS)[number];
  * `SdkKeysModel`.
  */
 export async function runSdkKeyDelete(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, {
+  const flags = parseOptions(ctx.args, "sdk-key delete", {
     string: ["config-id", "environment-id"],
     boolean: ["yes"],
+    words: 1,
   });
-  const slot = String(flags._[0] ?? "");
+  const slot = flags.words[0] ?? "";
   if (!(SLOTS as readonly string[]).includes(slot)) {
     throw new CliError(
       `sdk-key delete: name the key to delete — primary or secondary (got '${slot}').`,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-import { parseArgs } from "@std/cli/parse-args";
 import type { operations } from "@confeature/contract/api";
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Group, Leaf, RunContext } from "./registry.ts";
 import {
   openReadSession,
@@ -43,7 +43,7 @@ const CONFIG_COLUMNS: Column<Config>[] = [
 ];
 
 export async function runConfigLs(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["product-id"] });
+  const flags = parseOptions(ctx.args, "config ls", { string: ["product-id"] });
   const productId = requireOption(flags["product-id"], "--product-id", "config ls");
 
   const session = await openReadSession(ctx, deps);
@@ -77,7 +77,7 @@ export async function runConfigLs(ctx: RunContext, deps: ReadDeps = {}): Promise
  * it; logged-out short-circuits with NO network call.
  */
 export async function runConfigCreate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["product-id", "name"] });
+  const flags = parseOptions(ctx.args, "config create", { string: ["product-id", "name"] });
   const productId = requireOption(flags["product-id"], "--product-id", "config create");
   const name = requireName(flags.name, "config create");
 
@@ -120,7 +120,7 @@ export async function runConfigCreate(ctx: RunContext, deps: ReadDeps = {}): Pro
  * short-circuits with NO network call (R8).
  */
 export async function runConfigUpdate(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id", "name"] });
+  const flags = parseOptions(ctx.args, "config update", { string: ["config-id", "name"] });
   const configId = requireOption(flags["config-id"], "--config-id", "config update");
   const name = requireName(flags.name, "config update");
 
@@ -160,7 +160,10 @@ export async function runConfigUpdate(ctx: RunContext, deps: ReadDeps = {}): Pro
  * logged-out short-circuits with NO network call.
  */
 export async function runConfigDelete(ctx: RunContext, deps: ReadDeps = {}): Promise<ExitCode> {
-  const flags = parseArgs(ctx.args, { string: ["config-id"], boolean: ["yes"] });
+  const flags = parseOptions(ctx.args, "config delete", {
+    string: ["config-id"],
+    boolean: ["yes"],
+  });
   const configId = requireOption(flags["config-id"], "--config-id", "config delete");
 
   // Resolve the session FIRST so logged-out still short-circuits with NO network

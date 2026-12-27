@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ExitCode } from "../exit.ts";
+import { parseOptions } from "../options.ts";
 import type { Io } from "../io.ts";
 import type { Leaf, RunContext } from "./registry.ts";
 import { writeToken } from "../../auth/credentials.ts";
@@ -73,6 +74,7 @@ function intervalMs(seconds: number): number {
  * through {@link LoginDeps} so the test injects a stub fetch + opener + sleep.
  */
 export async function runLogin(ctx: RunContext, deps: LoginDeps = {}): Promise<ExitCode> {
+  parseOptions(ctx.args, "login", {}); // takes none
   const config = await resolveConfig(ctx.globals);
   const fetchImpl = deps.fetch;
   const opener = deps.openBrowser ?? openBrowser;
