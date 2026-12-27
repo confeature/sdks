@@ -9,7 +9,7 @@ defmodule Confeature.Version do
   SDK implements (Constitution Principle VI).
   """
 
-  @version "0.1.0"
+  @version Keyword.fetch!(Mix.Project.config(), :version)
 
   @spec version() :: String.t()
   def version, do: @version
