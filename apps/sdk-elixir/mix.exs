@@ -43,7 +43,7 @@ defmodule Confeature.MixProject do
 
   defp deps do
     [
-      {:httpoison, "~> 2.0"},
+      {:mint, "~> 1.12"},
       {:jason, "~> 1.4"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:excoveralls, "~> 0.18", only: :test},
@@ -52,9 +52,9 @@ defmodule Confeature.MixProject do
       {:bypass, "~> 2.1", only: :test},
       # Spec 072 US3 — official ConfigCat Elixir SDK; test-scope only,
       # used by `test/api_surface_conformance_test.exs` to compare
-      # the Confeature public surface against ConfigCat 4.x. NOT a
+      # the Confeature public surface against ConfigCat 5.x. NOT a
       # runtime dependency.
-      {:configcat, "~> 4.0", only: :test}
+      {:configcat, "~> 5.0", only: :test}
     ]
   end
 

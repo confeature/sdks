@@ -297,7 +297,7 @@ defmodule Confeature.Client do
     polling_mode = Keyword.get(opts, :polling_mode) || PollingMode.auto_poll()
     base_url = Keyword.get(opts, :base_url) || @default_base_url
     request_timeout_seconds = Keyword.get(opts, :request_timeout_seconds, 30.0)
-    http_client = Keyword.get(opts, :http_client, HTTPoison)
+    http_client = Keyword.get(opts, :http_client, Confeature.Internal.HttpClient)
     cache_directory = Keyword.get(opts, :cache_directory)
 
     cache_key = sdk_key |> Sealed.unseal() |> SdkKey.derive_cache_key()
