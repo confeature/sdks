@@ -21,7 +21,7 @@ defmodule Confeature.Wire.WireCasesTest do
   assert.
 
   Mock pattern: a raw `:gen_tcp` loopback listener per case answers the
-  HTTPoison request, so the test exercises the *real* HTTP stack on
+  HTTP client request, so the test exercises the *real* HTTP stack on
   plaintext loopback without hitting the network, and records the
   request line's path byte for byte — still percent-encoded as sent,
   never decoded by a server library (#803).
@@ -55,7 +55,7 @@ defmodule Confeature.Wire.WireCasesTest do
     def get(url, headers, opts) do
       {from, to} = Process.get(:wire_rebase)
       send(Process.get(:wire_owner), {:wire_url, url})
-      HTTPoison.get(to <> String.replace_prefix(url, from, ""), headers, opts)
+      Confeature.Internal.HttpClient.get(to <> String.replace_prefix(url, from, ""), headers, opts)
     end
   end
 
@@ -68,7 +68,7 @@ defmodule Confeature.Wire.WireCasesTest do
 
   # `given.baseUrl` (custom-base-url) is configured on the SDK as is;
   # `RebaseHttp` then delivers the request to the local mock. Without it
-  # the SDK is pointed straight at the mock with the real HTTPoison.
+  # the SDK is pointed straight at the mock with the real HTTP client.
   defp build_fetcher(sdk_key, given_base_url, target_url, timeout_seconds) do
     {base_url, extra} =
       case given_base_url do
@@ -115,7 +115,7 @@ defmodule Confeature.Wire.WireCasesTest do
   #     it raise and answer 500 without ever calling the handler.
   #   - "timeout" — handled out-of-band by a raw `:gen_tcp` listener
   #     (`raw_hang_server/1`), NOT by Bypass: it accepts the connection,
-  #     reads the request, then never replies, so HTTPoison aborts the
+  #     reads the request, then never replies, so HTTP client aborts the
   #     in-flight request once its (deliberately short) request timeout
   #     fires → `{:error, %{reason: :timeout}}` → "TRANSPORT_TIMEOUT" →
   #     timeout. Bypass treats a client-aborted in-flight handler as a
@@ -123,7 +123,7 @@ defmodule Confeature.Wire.WireCasesTest do
   #   - "close-mid-response" — handled out-of-band by a raw `:gen_tcp`
   #     listener (`raw_reset_server/2`), NOT by Bypass: it announces a
   #     larger Content-Length than it sends, then slams the socket shut
-  #     mid-body → HTTPoison's body read fails → "TRANSPORT" →
+  #     mid-body → HTTP client's body read fails → "TRANSPORT" →
   #     fetchFailed (NOT parseFailed: a truncated body is a transport
   #     error, not a JSON-shape error). Bypass can't drop a connection
   #     mid-stream without flagging the handler crash as a failure.
@@ -176,7 +176,7 @@ defmodule Confeature.Wire.WireCasesTest do
 
   # Raw loopback listener for the `timeout` behaviour. Accepts one
   # connection, reads (and discards) the request, then never replies —
-  # HTTPoison's recv_timeout fires and aborts the request with `:timeout`.
+  # HTTP client's deadline fires and aborts the request with `:timeout`.
   # Returns the listening port; the listener is closed automatically when
   # the test process exits (spawn_link).
   defp raw_hang_server(test_pid) do
@@ -202,7 +202,7 @@ defmodule Confeature.Wire.WireCasesTest do
   # Raw loopback listener for the `close-mid-response` behaviour. Accepts
   # one connection, reads (and discards) the request line + headers, then
   # writes a 200 status line + headers that promise a 4096-byte body but
-  # delivers only a truncated prefix before closing the socket. HTTPoison
+  # delivers only a truncated prefix before closing the socket. HTTP client
   # sees fewer body bytes than Content-Length → a transport read failure.
   # Returns {port, capture_pid}; the capture process forwards the request
   # bytes to `test_pid` as a `{:wire_request, method, path, headers}`.

@@ -68,7 +68,7 @@ Supervisor.start_link(children, strategy: :one_for_one)
 
 ## Architecture
 
-- HTTP: HTTPoison ^2.0.
+- HTTP: Mint ~> 1.12 (HTTP/1.1).
 - JSON: Jason ^1.4.
 - Crypto: `:crypto` BEAM stdlib (SHA-256).
 - Cache: filesystem (`System.tmp_dir!()/confeature/`); inject your own via `ConfigCache` behaviour.

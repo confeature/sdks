@@ -4,7 +4,7 @@ defmodule Confeature.Internal.ConfigFetcher do
   @moduledoc """
   HTTP layer for fetching `config_v6.json` from a Confeature CDN.
 
-  Wraps `HTTPoison` with:
+  Wraps `Confeature.Internal.HttpClient` with:
     - User-Agent: `confeature-elixir-sdk/{VERSION}` (FR-012).
     - `If-None-Match` support for 304 reuse (FR-011).
     - Configurable request timeout (default 30 s).
@@ -81,7 +81,7 @@ defmodule Confeature.Internal.ConfigFetcher do
     * `:base_url` — defaults to the global Confeature CDN.
     * `:request_timeout_seconds` — float, default 30.0.
     * `:http_client` — module implementing `get/3` (test seam). Default
-      `HTTPoison`.
+      `Confeature.Internal.HttpClient`.
   """
   @spec new(keyword()) :: t()
   def new(opts) do
@@ -107,7 +107,7 @@ defmodule Confeature.Internal.ConfigFetcher do
       url: url,
       timeout_ms: trunc(timeout_s * 1000),
       logger: logger,
-      http_client: Keyword.get(opts, :http_client, HTTPoison)
+      http_client: Keyword.get(opts, :http_client, Confeature.Internal.HttpClient)
     }
   end
 
@@ -180,36 +180,8 @@ defmodule Confeature.Internal.ConfigFetcher do
 
   defp path_segment_char?(byte), do: URI.char_unreserved?(byte) or byte in ~c"$&+:=@"
 
-  defguardp hex?(c) when c in ?0..?9 or c in ?A..?F or c in ?a..?f
-
-  @doc """
-  The request path as it goes on the wire (#803 FR-001).
-
-  hackney re-encodes the path by default (`hackney_url:pathencode/1` turns
-  `$` into `%24`, `&` into `%26`, a space into `+`), so the bytes sent
-  would not be the ones `config_url/2` built. This encoder, handed to
-  hackney as `path_encode_fun`, leaves every legal path byte as is —
-  RFC 3986 `pchar` (unreserved, sub-delims `!$&'()*+,;=`, `:`, `@`), `/`
-  and a well-formed `%XX` — and escapes any other byte as `%XX` (a raw
-  space or a stray `%` in a custom base URL). On `config_url/2`'s output
-  it is the identity.
-  """
-  @spec wire_path(String.t() | nil | :undefined) :: String.t()
-  def wire_path(path) when is_binary(path), do: wire_path(path, <<>>)
-  def wire_path(_path), do: ""
-
-  defp wire_path(<<>>, acc), do: acc
-
-  defp wire_path(<<?%, h, l, rest::binary>>, acc) when hex?(h) and hex?(l),
-    do: wire_path(rest, <<acc::binary, ?%, h, l>>)
-
-  defp wire_path(<<c, rest::binary>>, acc) do
-    if URI.char_unreserved?(c) or c in ~c"!$&'()*+,;=:@/" do
-      wire_path(rest, <<acc::binary, c>>)
-    else
-      wire_path(rest, acc <> "%" <> Base.encode16(<<c>>))
-    end
-  end
+  @doc "Encode the outbound request path, retaining existing escapes."
+  defdelegate wire_path(path), to: Confeature.Internal.HttpClient
 
   @doc """
   Fetch the config. Never raises — fail-closed. Pass the last-known
@@ -226,12 +198,7 @@ defmodule Confeature.Internal.ConfigFetcher do
   def fetch(%__MODULE__{} = fetcher, etag) do
     headers = build_headers(fetcher.user_agent, etag)
 
-    request_opts = [
-      recv_timeout: fetcher.timeout_ms,
-      timeout: fetcher.timeout_ms,
-      ssl: [verify: :verify_peer, cacerts: :public_key.cacerts_get()],
-      hackney: [path_encode_fun: &wire_path/1]
-    ]
+    request_opts = [recv_timeout: fetcher.timeout_ms, timeout: fetcher.timeout_ms]
 
     case fetcher.http_client.get(request_url(fetcher), headers, request_opts) do
       {:ok, %{status_code: 304} = response} ->
@@ -247,8 +214,8 @@ defmodule Confeature.Internal.ConfigFetcher do
         fail(fetcher, transport_error(reason))
 
       _other ->
-        # Never `inspect/1` an unrecognised value: an HTTPoison response
-        # or redirect struct carries `request_url`, i.e. the SDK key.
+        # Never `inspect/1` an unrecognised value: a response
+        # or redirect struct may carry `request_url`, i.e. the SDK key.
         fail(fetcher, "TRANSPORT")
     end
   rescue

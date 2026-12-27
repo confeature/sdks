@@ -5,7 +5,7 @@ defmodule Confeature.Wire.WireCasesLiveTest do
   sdk-elixir live wire-cases (#923, after sdk-go's #921).
 
   sdk-elixir's own `Confeature.Internal.ConfigFetcher` — built the way
-  `Confeature.Client` builds it, with its default HTTPoison client and
+  `Confeature.Client` builds it, with its default HTTP client and
   version string — against a RUNNING live-contract harness serving the
   reference origin of the CDN read path. Every seeded wire-case is
   replayed and judged by `Confeature.Test.WireCaseAssertions`, the SAME
@@ -32,23 +32,15 @@ defmodule Confeature.Wire.WireCasesLiveTest do
 
   use ExUnit.Case, async: false
 
-  alias Confeature.Internal.ConfigFetcher
-  alias Confeature.Logger, as: ConfLogger
-  alias Confeature.Test.WireCaseAssertions
-
-  # A key the harness never seeds.
-  @never_seeded_key "never-seeded-923"
-  @default_deadline_seconds 10.0
-
   defmodule Harness do
     @moduledoc false
-    # The running harness's admin routes, read with HTTPoison.
+    # The running harness's admin routes, read with the SDK transport.
 
     @doc "GETs an admin route and decodes its JSON object; a non-200 raises."
     def get_json!(base, path, query \\ []) do
       url = base <> path <> if(query == [], do: "", else: "?" <> URI.encode_query(query))
 
-      case HTTPoison.get(url, [], recv_timeout: 10_000) do
+      case Confeature.Internal.HttpClient.get(url, [], timeout: 10_000) do
         {:ok, %{status_code: 200, body: body}} ->
           Jason.decode!(body)
 
@@ -70,14 +62,14 @@ defmodule Confeature.Wire.WireCasesLiveTest do
   end
 
   @live System.get_env("CONFEATURE_LIVE") == "1"
-  @base String.trim_trailing(System.get_env("LIVE_HARNESS_URL") || "", "/")
+  base = String.trim_trailing(System.get_env("LIVE_HARNESS_URL") || "", "/")
 
   cond do
     not @live ->
       @tag skip: "hermetic run: CONFEATURE_LIVE is not set"
       test "wire-cases live (#923)", do: :ok
 
-    @base == "" ->
+    base == "" ->
       test "wire-cases live (#923)" do
         flunk(
           "CONFEATURE_LIVE=1 but LIVE_HARNESS_URL is not set — run through " <>
@@ -86,6 +78,13 @@ defmodule Confeature.Wire.WireCasesLiveTest do
       end
 
     true ->
+      @base base
+      alias Confeature.Test.WireCaseAssertions
+
+      # A key the harness never seeds.
+      @never_seeded_key "never-seeded-923"
+      @default_deadline_seconds 10.0
+
       @state Harness.get_json!(@base, "/admin/state")
       @keys @state |> Map.fetch!("keys") |> Enum.sort()
       @corpus Map.new(WireCaseAssertions.load_cases(), &{&1["id"], &1})
@@ -109,7 +108,10 @@ defmodule Confeature.Wire.WireCasesLiveTest do
 
           fetcher = new_fetcher(sdk_key, deadline_s)
           started = System.monotonic_time(:millisecond)
-          result = ConfigFetcher.fetch(fetcher, wire_case["given"]["previousEtag"])
+
+          result =
+            Confeature.Internal.ConfigFetcher.fetch(fetcher, wire_case["given"]["previousEtag"])
+
           elapsed_ms = System.monotonic_time(:millisecond) - started
 
           log = Harness.requests_for!(@base, sdk_key)
@@ -144,7 +146,9 @@ defmodule Confeature.Wire.WireCasesLiveTest do
       # ConfigCat's 403 since #785, classed like a 404 as invalidSdkKey.
       test "unseeded-key" do
         result =
-          @never_seeded_key |> new_fetcher(@default_deadline_seconds) |> ConfigFetcher.fetch()
+          @never_seeded_key
+          |> new_fetcher(@default_deadline_seconds)
+          |> Confeature.Internal.ConfigFetcher.fetch()
 
         assert result.status == :failed
 
@@ -152,13 +156,13 @@ defmodule Confeature.Wire.WireCasesLiveTest do
                "raw=#{inspect(result.error)}"
       end
 
-      # The fetcher as `Confeature.Client` builds it: its default HTTPoison
-      # client, the SDK's own version, and the deadline as its timeout.
+      # The fetcher as `Confeature.Client` builds it: its default HTTP client,
+      # the SDK's own version, and the deadline as its timeout.
       defp new_fetcher(sdk_key, deadline_s) do
-        ConfigFetcher.new(
+        Confeature.Internal.ConfigFetcher.new(
           sdk_key: sdk_key,
           version: Confeature.version(),
-          logger: ConfLogger.silent(),
+          logger: Confeature.Logger.silent(),
           base_url: @base,
           request_timeout_seconds: deadline_s
         )

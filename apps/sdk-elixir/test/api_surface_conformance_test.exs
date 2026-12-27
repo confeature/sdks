@@ -4,7 +4,7 @@ defmodule Confeature.ApiSurfaceConformanceTest do
   @moduledoc """
   Spec 072 US3 — API-surface conformance test for `sdk-elixir`.
 
-  Pins the official ConfigCat Elixir SDK (`configcat` ~> 4.0) as a
+  Pins the official ConfigCat Elixir SDK (`configcat` ~> 5.0) as a
   test-only hex dependency and reflects over both modules' exported
   functions to assert that:
 
@@ -24,7 +24,7 @@ defmodule Confeature.ApiSurfaceConformanceTest do
   a drift-guard list so the next follow-on can find them.
 
   Reflection only — uses `module.__info__(:functions)`; no GenServer
-  start, no HTTPoison round-trip, no instantiation.
+  start, no HTTP round-trip, no instantiation.
   """
 
   use ExUnit.Case, async: true

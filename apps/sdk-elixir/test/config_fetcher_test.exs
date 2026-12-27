@@ -119,8 +119,6 @@ defmodule Confeature.Internal.ConfigFetcherTest do
       end
     end
 
-    # hackney re-encodes the path by default (`$` -> %24, `&` -> %26); the
-    # fetcher hands it `wire_path/1`, which leaves a legal path untouched.
     test "wire_path/1 sends config_url's path byte for byte" do
       path =
         "/configuration-files/bad%20key$&+:=@%2C%3B%21%27%28%29%2A~%2Fx%3Fy%23z%25../config_v6.json"
@@ -369,9 +367,6 @@ defmodule Confeature.Internal.ConfigFetcherTest do
       assert result.error == "HTTP 302"
     end
 
-    # A bad base URL: HTTPoison answers `http://[::1` with an error whose
-    # `reason` quotes the full URL; the others raise inside the HTTP stack.
-    # Each ends as a fixed code.
     for base <- ["http://[::1", "http://x:abc", "http://exa mple.invalid", "not a url"] do
       @base base
       test "a bad base URL #{inspect(base)}" do
