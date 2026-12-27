@@ -202,8 +202,10 @@ defmodule Confeature.Client do
   """
   @spec force_refresh(GenServer.server()) :: :ok | {:error, String.t()}
   def force_refresh(client) do
-    GenServer.call(client, :force_refresh)
+    timeout = GenServer.call(client, :refresh_timeout)
+    GenServer.call(client, :force_refresh, timeout)
   catch
+    :exit, {:timeout, _} -> {:error, "FETCH_FAILED"}
     :exit, _ -> {:error, "CLIENT_CLOSED"}
   end
 
@@ -426,6 +428,12 @@ defmodule Confeature.Client do
       end)
 
     {:reply, values, state}
+  end
+
+  # Allow the startup watchdog to answer before the normal call timeout.
+  def handle_call(:refresh_timeout, _from, state) do
+    remaining = if state.initial, do: Process.read_timer(state.initial.watchdog), else: 0
+    {:reply, (remaining || 0) + 5_000, state}
   end
 
   def handle_call(:force_refresh, _from, %State{closed: true} = state) do

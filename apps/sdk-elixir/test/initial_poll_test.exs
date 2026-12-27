@@ -57,7 +57,7 @@ defmodule Confeature.InitialPollTest do
 
     assert_receive {:download, worker}, 2_000
     refresh = Task.async(fn -> Client.force_refresh(pid) end)
-    refute_receive {_, _}, 100
+    await_join(pid, 4, 1)
     send(worker, :serve)
     assert Task.await_many(readers) == [true, true, %{"flag" => true}, ["flag"]]
     assert Task.await(refresh) == :ok
@@ -89,6 +89,7 @@ defmodule Confeature.InitialPollTest do
     assert_receive {:download, worker}, 2_000
     monitor = Process.monitor(worker)
     read = Task.async(fn -> Client.get_all_values(pid) end)
+    await_join(pid, 1, 0)
     assert :ok = Client.set_offline(pid)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
     assert Task.await(read, 500) == %{}
@@ -96,8 +97,27 @@ defmodule Confeature.InitialPollTest do
     assert is_reference(:sys.get_state(pid).poll_timer)
   end
 
+  test "a joined refresh can take longer than five seconds" do
+    pid = start_client(1, request_timeout_seconds: 7)
+    assert_receive {:download, worker}, 1_000
+    refresh = Task.async(fn -> Client.force_refresh(pid) end)
+    await_join(pid, 0, 1)
+    Process.send_after(worker, :serve, 5_300)
+    assert Task.await(refresh, 7_000) == :ok
+    assert Client.get_value(pid, "flag", false)
+    refute_received {:download, _}
+  end
+
+  test "a killed client leaves no startup worker behind" do
+    pid = start_client(10)
+    assert_receive {:download, worker}, 1_000
+    monitor = Process.monitor(worker)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 1_000
+  end
+
   test "an unresponsive transport cannot keep refresh callers waiting forever" do
-    pid = start_client(10, request_timeout_seconds: 1)
+    pid = start_client(10, request_timeout_seconds: 5.5)
     assert_receive {:download, _}, 500
     assert {:error, "FETCH_FAILED"} = Client.force_refresh(pid)
     assert Client.get_all_values(pid) == %{}
@@ -110,7 +130,7 @@ defmodule Confeature.InitialPollTest do
         pid = start_client(10)
         assert_receive {:download, worker}, 2_000
         refresh = Task.async(fn -> Client.force_refresh(pid) end)
-        refute_receive {_, _}, 50
+        await_join(pid, 0, 1)
         send(worker, :raise)
         assert Task.await(refresh, 1_000) == {:error, "EXCEPTION"}
         assert Client.get_all_values(pid) == %{}
@@ -124,6 +144,7 @@ defmodule Confeature.InitialPollTest do
     pid = start_client(10)
     assert_receive {:download, worker}, 2_000
     readers = for _ <- 1..20, do: Task.async(fn -> Client.get_value(pid, "flag", false) end)
+    await_join(pid, 20, 0)
     send(worker, :fail)
     assert Task.await_many(readers, 1_000) == List.duplicate(false, 20)
     assert is_reference(:sys.get_state(pid).poll_timer)
@@ -187,6 +208,18 @@ defmodule Confeature.InitialPollTest do
     assert_receive {:download, worker}, 2_000
     send(worker, :fail)
     assert Task.await(read)
+  end
+
+  defp await_join(pid, readers, refreshes, attempts \\ 100)
+  defp await_join(_, _, _, 0), do: flunk("startup callers did not join")
+
+  defp await_join(pid, readers, refreshes, attempts) do
+    poll = :sys.get_state(pid).initial
+
+    unless length(poll.readers) == readers and length(poll.refreshes) == refreshes do
+      Process.sleep(10)
+      await_join(pid, readers, refreshes, attempts - 1)
+    end
   end
 
   defp assert_eventually_loaded(pid, attempts \\ 100)

@@ -27,11 +27,16 @@ defmodule Confeature.Internal.InitialPoll do
     expiry = Process.send_after(owner, {:initial, ref, :release}, ms)
     watchdog = Process.send_after(owner, {:initial, ref, :timeout}, fetcher.timeout_ms)
 
+    # The client traps exits. Link atomically so even an abrupt owner exit
+    # stops the transport, and use the monitor to detect a worker failure.
     {pid, monitor} =
-      spawn_monitor(fn ->
-        result = fetch(fetcher, etag)
-        send(owner, {:initial, ref, result})
-      end)
+      :erlang.spawn_opt(
+        fn ->
+          result = fetch(fetcher, etag)
+          send(owner, {:initial, ref, result})
+        end,
+        [:link, :monitor]
+      )
 
     %__MODULE__{
       pid: pid,
