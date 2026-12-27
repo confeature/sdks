@@ -146,9 +146,25 @@ defmodule Confeature.InitialPollTest do
   test "an unresponsive transport cannot keep refresh callers waiting forever" do
     pid = start_client(10, request_timeout_seconds: 5.5)
     assert_receive {:download, _}, 500
-    assert {:error, "FETCH_FAILED"} = Client.force_refresh(pid)
+    caller = self()
+    Confeature.Hooks.add_on_error(Client.hooks(pid), &send(caller, {:poll_error, &1}))
+    assert {:error, "TRANSPORT_TIMEOUT"} = Client.force_refresh(pid)
+    assert_receive {:poll_error, "TRANSPORT_TIMEOUT"}, 1_000
     assert Client.get_all_values(pid) == %{}
     assert :sys.get_state(pid).initial == nil
+  end
+
+  test "a worker crash is not a transport timeout" do
+    pid = start_client(10)
+    assert_receive {:download, worker}, 2_000
+    caller = self()
+    Confeature.Hooks.add_on_error(Client.hooks(pid), &send(caller, {:poll_error, &1}))
+    refresh = Task.async(fn -> Client.force_refresh(pid) end)
+    await_join(pid, 0, 1)
+    Process.exit(worker, :kill)
+    assert Task.await(refresh, 1_000) == {:error, "FETCH_FAILED"}
+    assert_receive {:poll_error, "FETCH_FAILED"}, 1_000
+    assert Process.alive?(pid)
   end
 
   test "transport exceptions are sanitized and readers are released" do

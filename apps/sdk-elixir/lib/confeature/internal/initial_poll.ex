@@ -109,7 +109,7 @@ defmodule Confeature.Internal.InitialPoll do
 
   def finish(state, :timeout) do
     Process.exit(state.initial.pid, :kill)
-    finish(state, %ConfigFetcher.Result{error: "FETCH_FAILED"})
+    finish(state, %ConfigFetcher.Result{error: "TRANSPORT_TIMEOUT"})
   end
 
   def finish(state, :offline) do

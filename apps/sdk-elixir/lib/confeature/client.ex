@@ -534,7 +534,7 @@ defmodule Confeature.Client do
     do: {:noreply, finish_initial(state, result)}
 
   def handle_info({:DOWN, monitor, :process, _, _}, %{initial: %{monitor: monitor}} = state),
-    do: {:noreply, finish_initial(state, :timeout)}
+    do: {:noreply, finish_initial(state, %ConfigFetcher.Result{error: "FETCH_FAILED"})}
 
   def handle_info(:end_lazy_failure, state), do: {:noreply, %{state | lazy_failure_pending: false}}
 
