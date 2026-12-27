@@ -79,8 +79,6 @@ defmodule Confeature.Wire.WireCasesLiveTest do
 
     true ->
       @base base
-      alias Confeature.Internal.ConfigFetcher
-      alias Confeature.Logger, as: ConfLogger
       alias Confeature.Test.WireCaseAssertions
 
       # A key the harness never seeds.
@@ -110,7 +108,10 @@ defmodule Confeature.Wire.WireCasesLiveTest do
 
           fetcher = new_fetcher(sdk_key, deadline_s)
           started = System.monotonic_time(:millisecond)
-          result = ConfigFetcher.fetch(fetcher, wire_case["given"]["previousEtag"])
+
+          result =
+            Confeature.Internal.ConfigFetcher.fetch(fetcher, wire_case["given"]["previousEtag"])
+
           elapsed_ms = System.monotonic_time(:millisecond) - started
 
           log = Harness.requests_for!(@base, sdk_key)
@@ -145,7 +146,9 @@ defmodule Confeature.Wire.WireCasesLiveTest do
       # ConfigCat's 403 since #785, classed like a 404 as invalidSdkKey.
       test "unseeded-key" do
         result =
-          @never_seeded_key |> new_fetcher(@default_deadline_seconds) |> ConfigFetcher.fetch()
+          @never_seeded_key
+          |> new_fetcher(@default_deadline_seconds)
+          |> Confeature.Internal.ConfigFetcher.fetch()
 
         assert result.status == :failed
 
@@ -156,10 +159,10 @@ defmodule Confeature.Wire.WireCasesLiveTest do
       # The fetcher as `Confeature.Client` builds it: its default HTTP client,
       # the SDK's own version, and the deadline as its timeout.
       defp new_fetcher(sdk_key, deadline_s) do
-        ConfigFetcher.new(
+        Confeature.Internal.ConfigFetcher.new(
           sdk_key: sdk_key,
           version: Confeature.version(),
-          logger: ConfLogger.silent(),
+          logger: Confeature.Logger.silent(),
           base_url: @base,
           request_timeout_seconds: deadline_s
         )
