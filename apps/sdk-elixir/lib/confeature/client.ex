@@ -44,6 +44,7 @@ defmodule Confeature.Client do
     ConfigFetcher,
     Evaluator,
     FilesystemCache,
+    InitialPoll,
     InMemoryCache,
     Options,
     OverrideEval,
@@ -87,6 +88,7 @@ defmodule Confeature.Client do
       :config,
       :etag,
       :poll_timer,
+      :initial,
       :last_fetched_at_ms,
       :fetch_time,
       # Spec 110 / #268 slice 8/14 — mirrors ConfigCat.Hooks. The agent
@@ -156,7 +158,7 @@ defmodule Confeature.Client do
   """
   @spec get_value(GenServer.server(), String.t(), any(), User.t() | nil) :: any()
   def get_value(client, key, default, user \\ nil) do
-    GenServer.call(client, {:get_value, key, default, user})
+    InitialPoll.read(client, {:get_value, key, default, user})
   catch
     :exit, _ -> default
   end
@@ -172,7 +174,7 @@ defmodule Confeature.Client do
   @spec get_value_details(GenServer.server(), String.t(), any(), User.t() | nil) ::
           EvaluationDetails.t()
   def get_value_details(client, key, default, user \\ nil) do
-    GenServer.call(client, {:get_value_details, key, default, user})
+    InitialPoll.read(client, {:get_value_details, key, default, user})
   catch
     :exit, _ -> EvaluationDetails.make_error(key, default, "CLIENT_CLOSED", user)
   end
@@ -189,7 +191,7 @@ defmodule Confeature.Client do
   """
   @spec get_all_values(GenServer.server(), User.t() | nil) :: %{optional(String.t()) => term()}
   def get_all_values(client, user \\ nil) do
-    GenServer.call(client, {:get_all_values, user})
+    InitialPoll.read(client, {:get_all_values, user})
   catch
     :exit, _ -> %{}
   end
@@ -208,7 +210,7 @@ defmodule Confeature.Client do
   @doc "Return a `Confeature.Snapshot` of the current state."
   @spec snapshot(GenServer.server()) :: Snapshot.t()
   def snapshot(client) do
-    GenServer.call(client, :snapshot)
+    InitialPoll.read(client, :snapshot)
   catch
     :exit, _ -> %Snapshot{}
   end
@@ -354,6 +356,19 @@ defmodule Confeature.Client do
   end
 
   @impl true
+  def handle_call({:read, request}, from, state) do
+    case InitialPoll.remaining(state) do
+      0 ->
+        {:reply, result, state} = handle_call(request, from, state)
+        {:reply, {:ready, result}, state}
+
+      ms ->
+        {:reply, {:wait, ms}, state}
+    end
+  end
+
+  def handle_call(:await_config, from, state), do: InitialPoll.await(state, from)
+
   def handle_call({:get_value, _key, default, _user}, _from, %State{closed: true} = state) do
     {:reply, default, state}
   end
@@ -417,6 +432,10 @@ defmodule Confeature.Client do
     {:reply, {:error, "CLIENT_CLOSED"}, state}
   end
 
+  def handle_call(:force_refresh, from, %State{initial: %InitialPoll{}} = state) do
+    {:noreply, update_in(state.initial.refreshes, &[from | &1])}
+  end
+
   def handle_call(:force_refresh, _from, %State{} = state) do
     cond do
       local_only?(state.flag_overrides) ->
@@ -469,6 +488,7 @@ defmodule Confeature.Client do
     if local_only?(state.flag_overrides) do
       {:reply, :ok, state}
     else
+      state = if state.initial, do: finish_initial(state, :offline), else: state
       {:reply, :ok, %{state | offline: true}}
     end
   end
@@ -509,19 +529,14 @@ defmodule Confeature.Client do
     {:noreply, schedule_next_poll(state, mode)}
   end
 
-  def handle_info(:initial_poll, %State{closed: true} = state), do: {:noreply, state}
+  def handle_info({:initial, ref, :release}, %{initial: %{ref: ref}} = state),
+    do: {:noreply, InitialPoll.release(state)}
 
-  def handle_info(:initial_poll, %State{polling_mode: %AutoPoll{} = mode} = state) do
-    state =
-      if state.offline do
-        state
-      else
-        {_reply, state} = fetch_and_apply(state)
-        state
-      end
+  def handle_info({:initial, ref, result}, %{initial: %{ref: ref}} = state),
+    do: {:noreply, finish_initial(state, result)}
 
-    {:noreply, schedule_next_poll(state, mode)}
-  end
+  def handle_info({:DOWN, monitor, :process, _, _}, %{initial: %{monitor: monitor}} = state),
+    do: {:noreply, finish_initial(state, :timeout)}
 
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -597,6 +612,7 @@ defmodule Confeature.Client do
 
   @impl true
   def terminate(_reason, %State{} = state) do
+    InitialPoll.cancel(state.initial)
     cancel_timer(state.poll_timer)
     %{state | closed: true}
     :ok
@@ -652,7 +668,9 @@ defmodule Confeature.Client do
 
       %{body: body, etag: etag} = entry ->
         fetched_at_seconds = Map.get(entry, :fetched_at, 0.0)
-        fetched_at_ms = trunc(fetched_at_seconds * 1000)
+        # Disk timestamps are Unix seconds. Keep elapsed-time comparisons on one clock.
+        age_ms = max(0, System.system_time(:millisecond) - trunc(fetched_at_seconds * 1000))
+        fetched_at_ms = System.monotonic_time(:millisecond) - age_ms
         fetch_time = epoch_seconds_to_datetime(fetched_at_seconds)
         {body, etag, fetched_at_ms, fetch_time}
 
@@ -671,13 +689,17 @@ defmodule Confeature.Client do
   defp epoch_seconds_to_datetime(_), do: nil
 
   defp schedule_initial(%State{} = state, %AutoPoll{} = mode) do
-    # Eager first fetch via send_after(self(), :initial_poll, 0) so init/1
-    # returns immediately and the GenServer is responsive for tests.
-    timer = Process.send_after(self(), :initial_poll, 0)
-    %{state | poll_timer: timer, polling_mode: mode}
+    %{
+      state
+      | initial: InitialPoll.start(state.fetcher, state.etag, mode.max_init_wait_time_seconds)
+    }
   end
 
   defp schedule_initial(%State{} = state, _mode), do: state
+
+  defp finish_initial(state, result) do
+    state |> InitialPoll.finish(result) |> schedule_next_poll(state.polling_mode)
+  end
 
   defp schedule_next_poll(%State{closed: true} = state, _mode), do: state
 
@@ -693,11 +715,16 @@ defmodule Confeature.Client do
     :ok
   end
 
+  defp maybe_lazy_fetch(%State{offline: true} = state), do: state
+
+  defp maybe_lazy_fetch(%State{flag_overrides: %FlagOverrides{behaviour: :local_only}} = state),
+    do: state
+
   defp maybe_lazy_fetch(%State{polling_mode: %LazyLoad{} = mode} = state) do
     now_ms = System.monotonic_time(:millisecond)
     stale_threshold_ms = mode.cache_refresh_interval_seconds * 1000
 
-    if now_ms - state.last_fetched_at_ms >= stale_threshold_ms do
+    if is_nil(state.config) or now_ms - state.last_fetched_at_ms >= stale_threshold_ms do
       {_reply, state} = fetch_and_apply(state)
       state
     else

@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: MIT
+
+defmodule Confeature.InitialPollTest do
+  use ExUnit.Case, async: false
+
+  alias Confeature.{Client, Logger, PollingMode, Snapshot, TestHelpers}
+
+  defmodule ControlledHttp do
+    def get(_url, _headers, _opts) do
+      send(__MODULE__, {:download, self()})
+
+      receive do
+        :serve ->
+          {:ok, %{status_code: 200, headers: [], body: ~s({"f":{"flag":{"t":0,"v":{"b":true}}}})}}
+
+        :raise ->
+          raise "synthetic-transport-canary"
+
+        :fail ->
+          {:error, %{reason: :timeout}}
+      after
+        8_000 -> {:error, %{reason: :timeout}}
+      end
+    end
+  end
+
+  setup do
+    Process.register(self(), ControlledHttp)
+    :ok
+  end
+
+  defp start_client(wait, opts \\ []) do
+    start_supervised!(
+      {Client,
+       Keyword.merge(
+         [
+           sdk_key: TestHelpers.sample_sdk_key(),
+           http_client: ControlledHttp,
+           logger: Logger.silent(),
+           cache_directory: :memory,
+           polling_mode: PollingMode.auto_poll(max_init_wait_time: wait)
+         ],
+         opts
+       )}
+    )
+  end
+
+  test "one delayed download serves all cold reads and a concurrent refresh" do
+    pid = start_client(5)
+
+    readers = [
+      Task.async(fn -> Client.get_value(pid, "flag", false) end),
+      Task.async(fn -> Client.get_value_details(pid, "flag", false).value end),
+      Task.async(fn -> Client.get_all_values(pid) end),
+      Task.async(fn -> Snapshot.get_all_keys(Client.snapshot(pid)) end)
+    ]
+
+    assert_receive {:download, worker}, 2_000
+    refresh = Task.async(fn -> Client.force_refresh(pid) end)
+    refute_receive {_, _}, 100
+    send(worker, :serve)
+    assert Task.await_many(readers) == [true, true, %{"flag" => true}, ["flag"]]
+    assert Task.await(refresh) == :ok
+    refute_received {:download, _}
+  end
+
+  test "a stalled request releases readers even at the default call timeout" do
+    pid = start_client(5)
+    assert_receive {:download, worker}, 2_000
+    started = System.monotonic_time(:millisecond)
+    assert Client.get_all_values(pid) == %{}
+    assert (System.monotonic_time(:millisecond) - started) in 4_000..6_000
+    assert :sys.get_state(pid).initial.readers == []
+    assert Client.get_value_details(pid, "flag", false).value == false
+    send(worker, :serve)
+    assert_eventually_loaded(pid)
+  end
+
+  test "zero wait falls back without losing the eventual response" do
+    pid = start_client(0)
+    assert_receive {:download, worker}, 2_000
+    assert Client.get_value(pid, "flag", false) == false
+    send(worker, :serve)
+    assert_eventually_loaded(pid)
+  end
+
+  test "offline cancels a pending download and unblocks reads" do
+    pid = start_client(10)
+    assert_receive {:download, worker}, 2_000
+    monitor = Process.monitor(worker)
+    read = Task.async(fn -> Client.get_all_values(pid) end)
+    assert :ok = Client.set_offline(pid)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
+    assert Task.await(read, 500) == %{}
+    assert Client.offline?(pid)
+    assert is_reference(:sys.get_state(pid).poll_timer)
+  end
+
+  test "an unresponsive transport cannot keep refresh callers waiting forever" do
+    pid = start_client(10, request_timeout_seconds: 1)
+    assert_receive {:download, _}, 500
+    assert {:error, "FETCH_FAILED"} = Client.force_refresh(pid)
+    assert Client.get_all_values(pid) == %{}
+    assert :sys.get_state(pid).initial == nil
+  end
+
+  test "transport exceptions are sanitized and readers are released" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        pid = start_client(10)
+        assert_receive {:download, worker}, 2_000
+        refresh = Task.async(fn -> Client.force_refresh(pid) end)
+        refute_receive {_, _}, 50
+        send(worker, :raise)
+        assert Task.await(refresh, 1_000) == {:error, "EXCEPTION"}
+        assert Client.get_all_values(pid) == %{}
+        assert Process.alive?(pid)
+      end)
+
+    refute log =~ "synthetic-transport-canary"
+  end
+
+  test "a failed download releases every reader before the startup deadline" do
+    pid = start_client(10)
+    assert_receive {:download, worker}, 2_000
+    readers = for _ <- 1..20, do: Task.async(fn -> Client.get_value(pid, "flag", false) end)
+    send(worker, :fail)
+    assert Task.await_many(readers, 1_000) == List.duplicate(false, 20)
+    assert is_reference(:sys.get_state(pid).poll_timer)
+    refute_received {:download, _}
+  end
+
+  test "lazy mode starts its request only on demand" do
+    pid = start_client(5, polling_mode: PollingMode.lazy_load())
+    assert :sys.get_state(pid).initial == nil
+    refute_received {:download, _}
+    read = Task.async(fn -> Client.get_value(pid, "flag", false) end)
+    assert_receive {:download, worker}, 2_000
+    send(worker, :serve)
+    assert Task.await(read)
+  end
+
+  test "offline lazy reads skip the network even with an empty cache" do
+    pid = start_client(5, polling_mode: PollingMode.lazy_load())
+    assert :ok = Client.set_offline(pid)
+    refute Client.get_value(pid, "flag", false)
+    assert Client.get_all_values(pid) == %{}
+    refute_received {:download, _}
+  end
+
+  test "local-only overrides never wait for an initial download" do
+    overrides =
+      Confeature.FlagOverrides.new(
+        data_source: Confeature.MapOverrideDataSource.new(%{"flag" => true}),
+        behaviour: :local_only
+      )
+
+    pid = start_client(5, flag_overrides: overrides)
+    assert :sys.get_state(pid).initial == nil
+    assert Client.get_value(pid, "flag", false)
+    refute_received {:download, _}
+  end
+
+  @tag :tmp_dir
+  test "a warm cache remains readable during the startup fetch", %{tmp_dir: dir} do
+    first = start_client(5, cache_directory: dir)
+    assert_receive {:download, worker}, 2_000
+    send(worker, :serve)
+    assert_eventually_loaded(first)
+    stop_supervised!(Client)
+    second = start_client(5, cache_directory: dir)
+    assert_receive {:download, _}, 2_000
+    assert Task.await(Task.async(fn -> Client.get_all_values(second) end), 500) == %{"flag" => true}
+  end
+
+  @tag :tmp_dir
+  test "lazy reads refresh expired disk entries on the monotonic clock", %{tmp_dir: dir} do
+    first = start_client(5, cache_directory: dir)
+    assert_receive {:download, worker}, 2_000
+    send(worker, :serve)
+    assert_eventually_loaded(first)
+    stop_supervised!(Client)
+    mode = PollingMode.lazy_load(cache_refresh_interval: 0)
+    pid = start_client(5, cache_directory: dir, polling_mode: mode)
+    assert :sys.get_state(pid).config != nil
+    read = Task.async(fn -> Client.get_value(pid, "flag", false) end)
+    assert_receive {:download, worker}, 2_000
+    send(worker, :fail)
+    assert Task.await(read)
+  end
+
+  defp assert_eventually_loaded(pid, attempts \\ 100)
+  defp assert_eventually_loaded(_, 0), do: flunk("late config was never applied")
+
+  defp assert_eventually_loaded(pid, attempts) do
+    if :sys.get_state(pid).initial do
+      Process.sleep(10)
+      assert_eventually_loaded(pid, attempts - 1)
+    else
+      assert Client.get_value(pid, "flag", false)
+      assert is_reference(:sys.get_state(pid).poll_timer)
+    end
+  end
+end
