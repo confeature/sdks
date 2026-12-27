@@ -19,6 +19,39 @@ defmodule Confeature.Internal.InitialPoll do
     end
   end
 
+  # Register once, even when the download finishes while the caller is waking.
+  # Deactivate the reply address on timeout so late replies cannot accumulate.
+  def refresh(client) do
+    ref = :erlang.alias([:reply])
+
+    try do
+      case GenServer.call(client, {:force_refresh, ref}) do
+        {:joined, pid, ms} -> await_refresh(pid, ref, ms)
+        reply -> reply
+      end
+    catch
+      :exit, {:timeout, _} -> {:error, "FETCH_FAILED"}
+      :exit, _ -> {:error, "CLIENT_CLOSED"}
+    after
+      :erlang.unalias(ref)
+    end
+  end
+
+  defp await_refresh(pid, ref, ms) do
+    monitor = Process.monitor(pid)
+
+    try do
+      receive do
+        {^ref, reply} -> reply
+        {:DOWN, ^monitor, :process, ^pid, _} -> {:error, "CLIENT_CLOSED"}
+      after
+        ms + 5_000 -> {:error, "FETCH_FAILED"}
+      end
+    after
+      Process.demonitor(monitor, [:flush])
+    end
+  end
+
   def start(fetcher, etag, wait_seconds) do
     ref = make_ref()
     owner = self()
@@ -92,7 +125,7 @@ defmodule Confeature.Internal.InitialPoll do
   defp complete(state, reply) do
     poll = state.initial
     cleanup(poll)
-    Enum.each(poll.refreshes, &GenServer.reply(&1, reply))
+    Enum.each(poll.refreshes, fn ref -> send(ref, {ref, reply}) end)
     %{release(state) | initial: nil}
   end
 

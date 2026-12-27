@@ -201,13 +201,7 @@ defmodule Confeature.Client do
   or `{:error, reason}` otherwise.
   """
   @spec force_refresh(GenServer.server()) :: :ok | {:error, String.t()}
-  def force_refresh(client) do
-    timeout = GenServer.call(client, :refresh_timeout)
-    GenServer.call(client, :force_refresh, timeout)
-  catch
-    :exit, {:timeout, _} -> {:error, "FETCH_FAILED"}
-    :exit, _ -> {:error, "CLIENT_CLOSED"}
-  end
+  def force_refresh(client), do: InitialPoll.refresh(client)
 
   @doc "Return a `Confeature.Snapshot` of the current state."
   @spec snapshot(GenServer.server()) :: Snapshot.t()
@@ -430,21 +424,16 @@ defmodule Confeature.Client do
     {:reply, values, state}
   end
 
-  # Allow the startup watchdog to answer before the normal call timeout.
-  def handle_call(:refresh_timeout, _from, state) do
-    remaining = if state.initial, do: Process.read_timer(state.initial.watchdog), else: 0
-    {:reply, (remaining || 0) + 5_000, state}
-  end
-
-  def handle_call(:force_refresh, _from, %State{closed: true} = state) do
+  def handle_call({:force_refresh, _}, _from, %State{closed: true} = state) do
     {:reply, {:error, "CLIENT_CLOSED"}, state}
   end
 
-  def handle_call(:force_refresh, from, %State{initial: %InitialPoll{}} = state) do
-    {:noreply, update_in(state.initial.refreshes, &[from | &1])}
+  def handle_call({:force_refresh, ref}, _from, %State{initial: %InitialPoll{}} = state) do
+    remaining = Process.read_timer(state.initial.watchdog) || 0
+    {:reply, {:joined, self(), remaining}, update_in(state.initial.refreshes, &[ref | &1])}
   end
 
-  def handle_call(:force_refresh, _from, %State{} = state) do
+  def handle_call({:force_refresh, _}, _from, %State{} = state) do
     cond do
       local_only?(state.flag_overrides) ->
         {:reply, :ok, state}

@@ -65,9 +65,9 @@ defmodule Confeature.InitialPollTest do
   end
 
   test "a stalled request releases readers even at the default call timeout" do
+    started = System.monotonic_time(:millisecond)
     pid = start_client(5)
     assert_receive {:download, worker}, 2_000
-    started = System.monotonic_time(:millisecond)
     assert Client.get_all_values(pid) == %{}
     assert (System.monotonic_time(:millisecond) - started) in 4_000..6_000
     assert :sys.get_state(pid).initial.readers == []
@@ -112,7 +112,10 @@ defmodule Confeature.InitialPollTest do
     pid = start_client(10)
     assert_receive {:download, worker}, 1_000
     monitor = Process.monitor(worker)
+    refresh = Task.async(fn -> Client.force_refresh(pid) end)
+    await_join(pid, 0, 1)
     Process.exit(pid, :kill)
+    assert Task.await(refresh, 1_000) == {:error, "CLIENT_CLOSED"}
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 1_000
   end
 
