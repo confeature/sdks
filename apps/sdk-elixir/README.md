@@ -24,7 +24,7 @@ The Hex package and the OTP application are `confeature_client`; the modules kee
 ```elixir
 {:ok, client} = Confeature.Client.start_link(
   sdk_key: "configcat-sdk-1/<22 chars>/<22 chars>",
-  polling_mode: Confeature.PollingMode.auto_poll(poll_interval: 60_000)
+  polling_mode: Confeature.PollingMode.auto_poll(poll_interval: 60) # seconds
 )
 
 user = %Confeature.User{identifier: "alice@example.com"}

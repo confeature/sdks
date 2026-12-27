@@ -44,9 +44,11 @@ defmodule Confeature.Client do
     ConfigFetcher,
     Evaluator,
     FilesystemCache,
+    InitialPoll,
     InMemoryCache,
     Options,
     OverrideEval,
+    PollResult,
     SdkKey,
     Sealed
   }
@@ -86,11 +88,13 @@ defmodule Confeature.Client do
       :config,
       :etag,
       :poll_timer,
+      :initial,
       :last_fetched_at_ms,
       :fetch_time,
       # Spec 110 / #268 slice 8/14 — mirrors ConfigCat.Hooks. The agent
       # pid stores the four subscription lists.
       :hooks,
+      lazy_failure_pending: false,
       closed: false,
       client_ready_fired: false,
       # Spec 100 / #267 slice 11/14 — mirrors configcat's :offline?
@@ -155,7 +159,7 @@ defmodule Confeature.Client do
   """
   @spec get_value(GenServer.server(), String.t(), any(), User.t() | nil) :: any()
   def get_value(client, key, default, user \\ nil) do
-    GenServer.call(client, {:get_value, key, default, user})
+    InitialPoll.read(client, {:get_value, key, default, user})
   catch
     :exit, _ -> default
   end
@@ -171,7 +175,7 @@ defmodule Confeature.Client do
   @spec get_value_details(GenServer.server(), String.t(), any(), User.t() | nil) ::
           EvaluationDetails.t()
   def get_value_details(client, key, default, user \\ nil) do
-    GenServer.call(client, {:get_value_details, key, default, user})
+    InitialPoll.read(client, {:get_value_details, key, default, user})
   catch
     :exit, _ -> EvaluationDetails.make_error(key, default, "CLIENT_CLOSED", user)
   end
@@ -188,7 +192,7 @@ defmodule Confeature.Client do
   """
   @spec get_all_values(GenServer.server(), User.t() | nil) :: %{optional(String.t()) => term()}
   def get_all_values(client, user \\ nil) do
-    GenServer.call(client, {:get_all_values, user})
+    InitialPoll.read(client, {:get_all_values, user})
   catch
     :exit, _ -> %{}
   end
@@ -198,16 +202,12 @@ defmodule Confeature.Client do
   or `{:error, reason}` otherwise.
   """
   @spec force_refresh(GenServer.server()) :: :ok | {:error, String.t()}
-  def force_refresh(client) do
-    GenServer.call(client, :force_refresh)
-  catch
-    :exit, _ -> {:error, "CLIENT_CLOSED"}
-  end
+  def force_refresh(client), do: InitialPoll.refresh(client)
 
   @doc "Return a `Confeature.Snapshot` of the current state."
   @spec snapshot(GenServer.server()) :: Snapshot.t()
   def snapshot(client) do
-    GenServer.call(client, :snapshot)
+    InitialPoll.read(client, :snapshot)
   catch
     :exit, _ -> %Snapshot{}
   end
@@ -339,7 +339,7 @@ defmodule Confeature.Client do
     # Hook bus (spec 110 / #268) — cache hit fires client_ready once.
     state =
       if config do
-        fire_client_ready_once(state)
+        PollResult.fire_client_ready_once(state)
       else
         state
       end
@@ -352,16 +352,20 @@ defmodule Confeature.Client do
     end
   end
 
-  defp fire_client_ready_once(%State{client_ready_fired: true} = state), do: state
+  @impl true
+  def handle_call({:read, request}, from, state) do
+    case InitialPoll.remaining(state) do
+      0 ->
+        {:reply, result, state} = handle_call(request, from, state)
+        {:reply, {:ready, result}, state}
 
-  defp fire_client_ready_once(%State{hooks: hooks} = state) when not is_nil(hooks) do
-    Confeature.Hooks.invoke_on_client_ready(hooks)
-    %State{state | client_ready_fired: true}
+      ms ->
+        {:reply, {:wait, self(), ms}, state}
+    end
   end
 
-  defp fire_client_ready_once(state), do: state
+  def handle_call(:await_config, from, state), do: InitialPoll.await(state, from)
 
-  @impl true
   def handle_call({:get_value, _key, default, _user}, _from, %State{closed: true} = state) do
     {:reply, default, state}
   end
@@ -421,11 +425,16 @@ defmodule Confeature.Client do
     {:reply, values, state}
   end
 
-  def handle_call(:force_refresh, _from, %State{closed: true} = state) do
+  def handle_call({:force_refresh, _}, _from, %State{closed: true} = state) do
     {:reply, {:error, "CLIENT_CLOSED"}, state}
   end
 
-  def handle_call(:force_refresh, _from, %State{} = state) do
+  def handle_call({:force_refresh, ref}, _from, %State{initial: %InitialPoll{}} = state) do
+    remaining = Process.read_timer(state.initial.watchdog) || 0
+    {:reply, {:joined, self(), remaining}, update_in(state.initial.refreshes, &[ref | &1])}
+  end
+
+  def handle_call({:force_refresh, _}, _from, %State{} = state) do
     cond do
       local_only?(state.flag_overrides) ->
         {:reply, :ok, state}
@@ -477,6 +486,7 @@ defmodule Confeature.Client do
     if local_only?(state.flag_overrides) do
       {:reply, :ok, state}
     else
+      state = if state.initial, do: finish_initial(state, :offline), else: state
       {:reply, :ok, %{state | offline: true}}
     end
   end
@@ -517,19 +527,16 @@ defmodule Confeature.Client do
     {:noreply, schedule_next_poll(state, mode)}
   end
 
-  def handle_info(:initial_poll, %State{closed: true} = state), do: {:noreply, state}
+  def handle_info({:initial, ref, :release}, %{initial: %{ref: ref}} = state),
+    do: {:noreply, InitialPoll.release(state)}
 
-  def handle_info(:initial_poll, %State{polling_mode: %AutoPoll{} = mode} = state) do
-    state =
-      if state.offline do
-        state
-      else
-        {_reply, state} = fetch_and_apply(state)
-        state
-      end
+  def handle_info({:initial, ref, result}, %{initial: %{ref: ref}} = state),
+    do: {:noreply, finish_initial(state, result)}
 
-    {:noreply, schedule_next_poll(state, mode)}
-  end
+  def handle_info({:DOWN, monitor, :process, _, _}, %{initial: %{monitor: monitor}} = state),
+    do: {:noreply, finish_initial(state, %ConfigFetcher.Result{error: "FETCH_FAILED"})}
+
+  def handle_info(:end_lazy_failure, state), do: {:noreply, %{state | lazy_failure_pending: false}}
 
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -605,6 +612,7 @@ defmodule Confeature.Client do
 
   @impl true
   def terminate(_reason, %State{} = state) do
+    InitialPoll.cancel(state.initial)
     cancel_timer(state.poll_timer)
     %{state | closed: true}
     :ok
@@ -660,7 +668,9 @@ defmodule Confeature.Client do
 
       %{body: body, etag: etag} = entry ->
         fetched_at_seconds = Map.get(entry, :fetched_at, 0.0)
-        fetched_at_ms = trunc(fetched_at_seconds * 1000)
+        # Disk timestamps are Unix seconds. Keep elapsed-time comparisons on one clock.
+        age_ms = max(0, System.system_time(:millisecond) - trunc(fetched_at_seconds * 1000))
+        fetched_at_ms = System.monotonic_time(:millisecond) - age_ms
         fetch_time = epoch_seconds_to_datetime(fetched_at_seconds)
         {body, etag, fetched_at_ms, fetch_time}
 
@@ -679,13 +689,17 @@ defmodule Confeature.Client do
   defp epoch_seconds_to_datetime(_), do: nil
 
   defp schedule_initial(%State{} = state, %AutoPoll{} = mode) do
-    # Eager first fetch via send_after(self(), :initial_poll, 0) so init/1
-    # returns immediately and the GenServer is responsive for tests.
-    timer = Process.send_after(self(), :initial_poll, 0)
-    %{state | poll_timer: timer, polling_mode: mode}
+    %{
+      state
+      | initial: InitialPoll.start(state.fetcher, state.etag, mode.max_init_wait_time_seconds)
+    }
   end
 
   defp schedule_initial(%State{} = state, _mode), do: state
+
+  defp finish_initial(state, result) do
+    state |> InitialPoll.finish(result) |> schedule_next_poll(state.polling_mode)
+  end
 
   defp schedule_next_poll(%State{closed: true} = state, _mode), do: state
 
@@ -701,13 +715,28 @@ defmodule Confeature.Client do
     :ok
   end
 
+  defp maybe_lazy_fetch(%State{lazy_failure_pending: true} = state), do: state
+
+  defp maybe_lazy_fetch(%State{offline: true} = state), do: state
+
+  defp maybe_lazy_fetch(%State{flag_overrides: %FlagOverrides{behaviour: :local_only}} = state),
+    do: state
+
   defp maybe_lazy_fetch(%State{polling_mode: %LazyLoad{} = mode} = state) do
     now_ms = System.monotonic_time(:millisecond)
     stale_threshold_ms = mode.cache_refresh_interval_seconds * 1000
 
-    if now_ms - state.last_fetched_at_ms >= stale_threshold_ms do
-      {_reply, state} = fetch_and_apply(state)
-      state
+    if is_nil(state.config) or now_ms - state.last_fetched_at_ms >= stale_threshold_ms do
+      case fetch_and_apply(state) do
+        {:ok, updated} ->
+          updated
+
+        {{:error, _}, updated} ->
+          # Reads already in the mailbox share this failure. A later read can
+          # retry immediately, without a fixed cooldown or a new timer.
+          send(self(), :end_lazy_failure)
+          %{updated | lazy_failure_pending: true}
+      end
     else
       state
     end
@@ -715,49 +744,8 @@ defmodule Confeature.Client do
 
   defp maybe_lazy_fetch(state), do: state
 
-  defp fetch_and_apply(%State{} = state) do
-    case ConfigFetcher.fetch(state.fetcher, state.etag) do
-      %ConfigFetcher.Result{status: :fetched, body: body, etag: etag} when is_map(body) ->
-        now_seconds = :erlang.system_time(:millisecond) / 1000.0
-
-        state.cache_module.write(state.cache_pid, %{
-          body: body,
-          etag: etag,
-          fetched_at: now_seconds
-        })
-
-        state = %{
-          state
-          | config: body,
-            etag: etag,
-            last_fetched_at_ms: System.monotonic_time(:millisecond),
-            fetch_time: DateTime.utc_now()
-        }
-
-        # Hook bus (spec 110 / #268) — fire config_changed + client_ready.
-        if state.hooks, do: Confeature.Hooks.invoke_on_config_changed(state.hooks, body)
-        state = fire_client_ready_once(state)
-
-        {:ok, state}
-
-      %ConfigFetcher.Result{status: :not_modified, etag: etag} ->
-        state = %{
-          state
-          | etag: etag || state.etag,
-            last_fetched_at_ms: System.monotonic_time(:millisecond),
-            fetch_time: DateTime.utc_now()
-        }
-
-        state = fire_client_ready_once(state)
-        {:ok, state}
-
-      %ConfigFetcher.Result{status: :failed, error: reason} ->
-        # Hook bus (spec 110 / #268) — fire error on fetch failure.
-        if state.hooks,
-          do: Confeature.Hooks.invoke_on_error(state.hooks, reason || "Config fetch failed.")
-
-        {{:error, reason || "FETCH_FAILED"}, state}
-    end
+  defp fetch_and_apply(state) do
+    PollResult.apply_result(state, ConfigFetcher.fetch(state.fetcher, state.etag))
   end
 
   defp snapshot_of(%State{} = state) do
