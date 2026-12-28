@@ -183,6 +183,23 @@ Client->ForceRefreshAsync([WeakThis](const FConfeatureRefreshResult& Result)
 Client->ForceRefresh();
 ```
 
+## Redirects
+
+The config URL holds your SDK key. When the engine reports a redirect from
+`https` to an address that is not `https`, the SDK cancels the request: the
+refresh fails and your flags keep their cached values. The log, `OnError` and
+the refresh result's `ErrorMessage` give the reason, `insecure_redirect`.
+
+This SDK may send the SDK key in clear text after an https to http redirect. Not proven otherwise.
+
+Unreal Engine documents no way to stop a redirect before it is followed, and
+this check has never run in an engine. The cancel can come after the next
+request has left. If the engine does not report the redirect at all, the SDK
+relies on the final URL of the response, which some engine versions do not
+give. In that case, or when the redirects end on `https` again, the SDK can also
+apply a config that someone on the network could have changed. Set a base URL
+whose server never redirects to `http`.
+
 ## Flag overrides
 
 ```cpp

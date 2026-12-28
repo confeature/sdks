@@ -64,12 +64,26 @@ std::size_t writeEtagHeader(char* ptr, std::size_t size, std::size_t nmemb, void
   return total;
 }
 
+// True when `curl` failed after it received a redirect. libcurl gives the
+// same code for a redirect it may not follow and for a URL it cannot request
+// at all, and only the first has a response.
+bool stoppedAtRedirect(CURL* curl) {
+  long status = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+  return status >= 300 && status < 400;
+}
+
 // Reduces a libcurl failure to a FIXED, key-free reason code (#803
 // FR-002) — sdk-go's `classifyError` pattern. The request URL carries the
 // SDK key, so no library text (`curl_easy_strerror`, an error buffer, a
-// redirect's Location) is ever passed on: only the code picks the reason.
-const char* classifyCurlError(CURLcode code) {
+// redirect's Location) is ever passed on: the code picks the reason, with
+// what `curl` knows of a refused redirect from `url`.
+const char* classifyCurlError(CURL* curl, CURLcode code, std::string_view url) {
   switch (code) {
+    case CURLE_UNSUPPORTED_PROTOCOL: {
+      const bool httpsOnly = std::string_view(redirectProtocolsFor(url)) == "https";
+      return httpsOnly && stoppedAtRedirect(curl) ? "insecure_redirect" : "network_error";
+    }
     case CURLE_OPERATION_TIMEDOUT:
       return "timeout";
     case CURLE_TOO_MANY_REDIRECTS:
@@ -106,7 +120,8 @@ std::string escapePathSegment(std::string_view segment) {
 }
 
 const char* redirectProtocolsFor(std::string_view url) {
-  constexpr std::string_view kHttps = "https://";
+  // One slash is enough: libcurl also requests `https:/host` over https.
+  constexpr std::string_view kHttps = "https:/";
   if (url.size() >= kHttps.size()) {
     bool https = true;
     for (std::size_t i = 0; i < kHttps.size(); ++i) {
@@ -177,6 +192,23 @@ ConfigFetcher::ConfigFetcher(std::string sdkKey, const std::string& version,
   url_ = buildConfigUrl(base, sdkKey_);
 }
 
+void ConfigFetcher::followRedirects(CURL* curl, const std::string& url) const {
+  // A redirect never downgrades https to clear-text http: the URL it
+  // re-sends carries the SDK key. Redirects are switched on only once that
+  // restriction took. libcurl follows none by default, so a build that
+  // rejects the option fails closed: a 3xx ends the fetch as `HTTP 3xx`,
+  // while the CDN's direct 200/304 still work.
+  if (redirectProtocolSetter_(curl, redirectProtocolsFor(url)) == CURLE_OK) {
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, kMaxRedirects);
+  } else if (logger_) {
+    logger_->warning(
+        "ConfigFetcher: redirect protocols could not be restricted, no redirect will be "
+        "followed (sdkKey=" +
+        redactSdkKey(sdkKey_) + ")");
+  }
+}
+
 FetchResult ConfigFetcher::fetch(std::optional<std::string> prevEtag) {
   FetchResult result;
   if (!url_.has_value()) {
@@ -188,6 +220,7 @@ FetchResult ConfigFetcher::fetch(std::optional<std::string> prevEtag) {
     result.error = "INVALID_SDK_KEY";
     return result;
   }
+  const std::string& url = *url_;
   CURL* curl = curl_easy_init();
   if (curl == nullptr) {
     if (logger_) {
@@ -208,46 +241,35 @@ FetchResult ConfigFetcher::fetch(std::optional<std::string> prevEtag) {
     headers = curl_slist_append(headers, ("If-None-Match: " + *prevEtag).c_str());
   }
 
-  curl_easy_setopt(curl, CURLOPT_URL, url_->c_str());
+  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToBody);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
   curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, writeEtagHeader);
   curl_easy_setopt(curl, CURLOPT_HEADERDATA, &etag);
-  // A redirect never downgrades https to clear-text http: the URL it
-  // re-sends carries the SDK key. Redirects are switched on only once that
-  // restriction took. libcurl follows none by default, so a build that
-  // rejects the option fails closed: a 3xx ends the fetch as `HTTP 3xx`,
-  // while the CDN's direct 200/304 still work.
-  if (redirectProtocolSetter_(curl, redirectProtocolsFor(*url_)) == CURLE_OK) {
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, kMaxRedirects);
-  } else if (logger_) {
-    logger_->warning(
-        "ConfigFetcher: redirect protocols could not be restricted, no redirect will be "
-        "followed (sdkKey=" +
-        redactSdkKey(sdkKey_) + ")");
-  }
+  followRedirects(curl, url);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeout_.count()));
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
   const CURLcode rc = curl_easy_perform(curl);
   long httpCode = 0;
+  std::string failure;
   if (rc == CURLE_OK) {
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+  } else {
+    failure = body.tooLarge ? "body_too_large" : classifyCurlError(curl, rc, url);
   }
 
   curl_slist_free_all(headers);
   curl_easy_cleanup(curl);
 
   if (rc != CURLE_OK) {
-    const std::string reason = body.tooLarge ? "body_too_large" : classifyCurlError(rc);
     if (logger_) {
       logger_->error("ConfigFetcher: fetch raised (sdkKey=" + redactSdkKey(sdkKey_) +
-                     ", reason=" + reason + ")");
+                     ", reason=" + failure + ")");
     }
     result.status = FetchStatus::Failed;
-    result.error = reason;
+    result.error = failure;
     return result;
   }
 

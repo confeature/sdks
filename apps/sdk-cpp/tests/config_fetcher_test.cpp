@@ -2,25 +2,16 @@
 
 #include "internal/config_fetcher.h"
 
-#include <arpa/inet.h>
 #include <curl/curl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
-#include <atomic>
 #include <catch2/catch_test_macros.hpp>
-#include <cerrno>
 #include <chrono>
-#include <cstring>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,7 +19,9 @@
 #include "confeature/config_cache.h"
 #include "confeature/polling_mode.h"
 #include "internal/sdk_key.h"
+#include "mock_server.h"
 #include "require_value.h"
+#include "tls_identity.h"
 
 using confeature::LogLevel;
 using confeature::internal::buildConfigUrl;
@@ -38,192 +31,14 @@ using confeature::internal::FetchStatus;
 using confeature::internal::kMaxBodyBytes;
 using confeature::internal::redactSdkKey;
 using confeature::internal::redirectProtocolsFor;
+using confeature::tests::baseUrlFor;
+using confeature::tests::MockServer;
+using confeature::tests::redirectTo;
+using confeature::tests::TlsIdentity;
+using confeature::tests::trustTestIdentity;
 using namespace std::chrono_literals;
 
 namespace {
-
-// Minimal blocking HTTP/1.1 server tailored to ConfigFetcher's surface.
-// We serve at most N canned responses and capture the request line +
-// headers so the test can assert on them.
-class MockServer {
- public:
-  MockServer() {
-    sock_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    REQUIRE(sock_ >= 0);
-    int yes = 1;
-    REQUIRE(::setsockopt(sock_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) == 0);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    REQUIRE(::bind(sock_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-    socklen_t len = sizeof(addr);
-    REQUIRE(::getsockname(sock_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
-    port_ = ntohs(addr.sin_port);
-    REQUIRE(::listen(sock_, 4) == 0);
-  }
-
-  ~MockServer() {
-    stop();
-    if (sock_ >= 0) {
-      ::close(sock_);
-    }
-  }
-
-  void enqueue(std::string response) {
-    std::lock_guard<std::mutex> guard(responsesMutex_);
-    responses_.push_back(std::move(response));
-  }
-
-  // Served on every connection once the queue is empty (default: 500).
-  void setFallback(std::string response) {
-    std::lock_guard<std::mutex> guard(responsesMutex_);
-    fallback_ = std::move(response);
-  }
-
-  void start() {
-    thread_ = std::thread([this]() { run(); });
-  }
-
-  void stop() {
-    if (!thread_.joinable()) {
-      return;
-    }
-    stopping_.store(true);
-    // Open a self-connection to unblock accept(). Any failure means
-    // the loop already exited.
-    int wake = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (wake >= 0) {
-      sockaddr_in addr{};
-      addr.sin_family = AF_INET;
-      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      addr.sin_port = htons(port_);
-      if (::connect(wake, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-        // Not fatal: a refused wake means the accept loop already exited.
-        std::cerr << "test server: wake connect failed: " << std::strerror(errno) << '\n';
-      }
-      ::close(wake);
-    }
-    thread_.join();
-  }
-
-  std::string lastRequest() const {
-    std::lock_guard<std::mutex> guard(requestsMutex_);
-    if (requests_.empty()) {
-      return {};
-    }
-    return requests_.back();
-  }
-
-  std::size_t requestCount() const {
-    std::lock_guard<std::mutex> guard(requestsMutex_);
-    return requests_.size();
-  }
-
-  std::uint16_t port() const { return port_; }
-
- private:
-  void run() {
-    while (!stopping_.load()) {
-      sockaddr_in clientAddr{};
-      socklen_t len = sizeof(clientAddr);
-      int client = ::accept(sock_, reinterpret_cast<sockaddr*>(&clientAddr), &len);
-      if (client < 0) {
-        if (stopping_.load()) {
-          return;
-        }
-        continue;
-      }
-      if (stopping_.load()) {
-        ::close(client);
-        return;
-      }
-      handleOne(client);
-      ::close(client);
-    }
-  }
-
-  void handleOne(int client) {
-    std::string raw;
-    char buf[4096];
-    while (true) {
-      ssize_t n = ::recv(client, buf, sizeof(buf), 0);
-      if (n <= 0) {
-        break;
-      }
-      raw.append(buf, static_cast<std::size_t>(n));
-      auto pos = raw.find("\r\n\r\n");
-      if (pos != std::string::npos) {
-        break;
-      }
-      if (raw.size() > (1 << 16)) {
-        break;
-      }
-    }
-    {
-      std::lock_guard<std::mutex> guard(requestsMutex_);
-      requests_.push_back(raw);
-    }
-
-    std::string response;
-    {
-      std::lock_guard<std::mutex> guard(responsesMutex_);
-      response = fallback_;
-      if (!responses_.empty()) {
-        response = std::move(responses_.front());
-        responses_.erase(responses_.begin());
-      }
-    }
-    if (response.empty()) {
-      response =
-          "HTTP/1.1 500 Internal Server Error\r\n"
-          "Content-Length: 0\r\n"
-          "Connection: close\r\n"
-          "\r\n";
-    }
-    sendAll(client, response);
-  }
-
-  // Sends the whole response; a peer that hangs up early (a body the
-  // fetcher refuses) ends it without SIGPIPE killing the test process.
-  static void sendAll(int client, const std::string& response) {
-#ifdef SO_NOSIGPIPE
-    int yes = 1;
-    ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-#endif
-#ifdef MSG_NOSIGNAL
-    constexpr int kFlags = MSG_NOSIGNAL;
-#else
-    constexpr int kFlags = 0;
-#endif
-    std::size_t sent = 0;
-    while (sent < response.size()) {
-      const ssize_t n = ::send(client, response.data() + sent, response.size() - sent, kFlags);
-      if (n <= 0) {
-        return;
-      }
-      sent += static_cast<std::size_t>(n);
-    }
-  }
-
-  int sock_{-1};
-  std::uint16_t port_{0};
-  std::thread thread_;
-  std::atomic<bool> stopping_{false};
-
-  mutable std::mutex responsesMutex_;
-  std::vector<std::string> responses_;
-  std::string fallback_;
-
-  mutable std::mutex requestsMutex_;
-  std::vector<std::string> requests_;
-};
-
-std::string baseUrlFor(const MockServer& server) {
-  std::ostringstream os;
-  os << "http://127.0.0.1:" << server.port();
-  return os.str();
-}
 
 // The request target's PATH as sent (still escaped, query excluded), so a
 // later query parameter (#807) never breaks a path pin.
@@ -514,7 +329,64 @@ TEST_CASE("ConfigFetcher never follows an https redirect to clear-text http", "[
               "https://cdn.confeature.io/configuration-files/k/config_v6.json")) == "https");
   REQUIRE(std::string(redirectProtocolsFor("HTTPS://cdn.example/x")) == "https");
   REQUIRE(std::string(redirectProtocolsFor("http://127.0.0.1:8080/x")) == "http,https");
-  REQUIRE(std::string(redirectProtocolsFor("https:/cdn.example")) == "http,https");
+  REQUIRE(std::string(redirectProtocolsFor("https:/cdn.example/x")) == "https");
+  REQUIRE(std::string(redirectProtocolsFor("https.example/x")) == "http,https");
+}
+
+namespace {
+
+// One chain of redirects that leaves https.
+struct Downgrade {
+  const char* name;
+  int httpsHops;       // https redirects served before the one that leaves https
+  const char* base;    // what the base URL starts with, before the host
+  const char* target;  // the same for the last redirect
+};
+
+std::string urlOn(const char* start, const MockServer& server) {
+  return std::string(start) + "127.0.0.1:" + std::to_string(server.port());
+}
+
+void requireDowngradeRefused(const Downgrade& downgrade) {
+  const std::string key = kConfigCatKey;
+  MockServer target;
+  target.setFallback(kFetchedResponse);  // a fetcher that follows succeeds here
+  target.start();
+  MockServer origin(&TlsIdentity::shared());
+  for (int hop = 0; hop < downgrade.httpsHops; ++hop) {
+    origin.enqueue(redirectTo(baseUrlFor(origin) + "/" + key));
+  }
+  origin.enqueue(redirectTo(urlOn(downgrade.target, target) + "/" + key));
+  origin.start();
+  auto logger = std::make_shared<CapturingLogger>();
+  ConfigFetcher fetcher(key, "1.0.0", urlOn(downgrade.base, origin), 5s, logger, trustTestIdentity);
+  const auto result = fetcher.fetch(std::nullopt);
+  origin.stop();
+  target.stop();
+  CHECK(target.requestCount() == 0);
+  CHECK(origin.requestCount() == static_cast<std::size_t>(downgrade.httpsHops) + 1);
+  REQUIRE(result.status == FetchStatus::Failed);
+  REQUIRE_FALSE(result.body.has_value());
+  REQUIRE(result.error == "insecure_redirect");
+  requireKeyFree(key, *logger, result);
+}
+
+}  // namespace
+
+TEST_CASE("ConfigFetcher refuses a redirect that leaves https, on any hop", "[config_fetcher]") {
+  const std::vector<Downgrade> downgrades = {
+      {"on the first hop", 0, "https://", "http://"},
+      {"https, then https, then http", 1, "https://", "http://"},
+      {"on the hop that reaches the cap", 9, "https://", "http://"},
+      {"upper-case target scheme", 0, "https://", "HTTP://"},
+      {"upper-case base scheme", 0, "HTTPS://", "http://"},
+      {"base URL with one slash", 0, "https:/", "http://"},
+  };
+  for (const auto& downgrade : downgrades) {
+    DYNAMIC_SECTION(downgrade.name) {
+      requireDowngradeRefused(downgrade);
+    }
+  }
 }
 
 TEST_CASE("ConfigFetcher applies its redirect protocol list to the transfer", "[config_fetcher]") {
@@ -692,6 +564,25 @@ void constructsAndFetchesOver(std::shared_ptr<confeature::ConfigCache> cache) {
 }
 
 }  // namespace
+
+TEST_CASE("a refresh that fails keeps the cached config", "[client][cache]") {
+  MockServer server;  // answers 500 once the queued config is served
+  server.enqueue(kFlagResponse);
+  server.start();
+  auto client = confeature::ConfeatureClient::builder(kConfigCatKey)
+                    .pollingMode(confeature::PollingMode::manualPoll())
+                    .baseUrl(baseUrlFor(server))
+                    .cacheDirectory(":memory:")
+                    .logger(std::make_shared<CapturingLogger>())
+                    .build();
+  REQUIRE(client->getValue<bool>("x", false) == false);
+  REQUIRE(client->forceRefresh());
+  REQUIRE_FALSE(client->forceRefresh());
+  REQUIRE(server.requestCount() == 2);
+  REQUIRE(client->getValue<bool>("x", false) == true);
+  client->close();
+  server.stop();
+}
 
 TEST_CASE("a cache entry with an out-of-range number is ignored, never thrown (#838)",
           "[client][cache]") {
