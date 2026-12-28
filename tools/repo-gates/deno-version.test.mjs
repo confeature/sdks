@@ -18,6 +18,17 @@ function imageVersion(source) {
   return images[0][1];
 }
 
+function checkSetup(owner, workflow, job, step, version) {
+  const value = step.with?.["deno-version"];
+  if (value === "${{ env.DENO_VERSION }}") {
+    expect(job.env?.DENO_VERSION, owner).toBeUndefined();
+    expect(step.env?.DENO_VERSION, owner).toBeUndefined();
+    expect(workflow.env?.DENO_VERSION, owner).toBe(version);
+  } else {
+    expect(value, owner).toBe(version);
+  }
+}
+
 it("uses the Dagger CLI version for verification and release", () => {
   const version = imageVersion(
     readFileSync(new URL("../../dagger/src/index.ts", import.meta.url), "utf8"),
@@ -30,14 +41,7 @@ it("uses the Dagger CLI version for verification and release", () => {
         if (!step.uses?.startsWith("denoland/setup-deno@")) continue;
         const owner = file + ":" + name;
         setups.push(owner);
-        const value = step.with?.["deno-version"];
-        if (value === "${{ env.DENO_VERSION }}") {
-          expect(job.env?.DENO_VERSION, owner).toBeUndefined();
-          expect(step.env?.DENO_VERSION, owner).toBeUndefined();
-          expect(workflow.env?.DENO_VERSION, owner).toBe(version);
-        } else {
-          expect(value, owner).toBe(version);
-        }
+        checkSetup(owner, workflow, job, step, version);
       }
     }
   }
