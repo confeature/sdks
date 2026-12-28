@@ -126,9 +126,6 @@ var errInsecureRedirect = errors.New("insecure redirect")
 // already put both schemes in lower case.
 func stopRedirectLoop(req *http.Request, via []*http.Request) error {
 	req.Header.Del("Referer")
-	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
-		return errInsecureRedirect
-	}
 	if len(via) >= maxRedirects {
 		return errTooManyRedirects
 	}
