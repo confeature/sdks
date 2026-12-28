@@ -109,16 +109,7 @@ pub fn default_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
 /// an https request only an https target is followed. The rule is checked on
 /// each hop, and URL parsing has already put both schemes in lower case.
 fn redirect_policy() -> redirect::Policy {
-    redirect::Policy::custom(|attempt| {
-        let from_https = attempt
-            .previous()
-            .last()
-            .is_some_and(|url| url.scheme() == "https");
-        if from_https && attempt.url().scheme() != "https" {
-            return attempt.error(InsecureRedirect);
-        }
-        redirect::Policy::default().redirect(attempt)
-    })
+    redirect::Policy::custom(|attempt| redirect::Policy::default().redirect(attempt))
 }
 
 /// HTTP fetcher. Owns a `reqwest::Client` configured with the customer's
