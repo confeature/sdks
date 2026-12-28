@@ -671,7 +671,7 @@ export const ACTION_SURFACE = {
     build: [
       fullCheckout(),
       onMain(),
-      step(PIN.setupDeno, { with: { "deno-version": "2.8.2" } }),
+      step(PIN.setupDeno, { with: { "deno-version": "2.8.3" } }),
       runStep(
         "Verify tag matches the declared CLI version",
         "5168636d2709cbe00ceda991557ea863371bd2fa5c41e0b29b5bb76ce8d53285",
