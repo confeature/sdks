@@ -238,6 +238,27 @@ final class ConfeatureClientIntegrationTest {
   }
 
   @Test
+  void forceRefresh_thatFails_keepsTheCachedConfig(@TempDir Path cacheDir) {
+    server.enqueue(new MockResponse().setHeader("ETag", "\"etag-1\"").setBody(configBody(true)));
+    server.enqueue(new MockResponse().setResponseCode(500));
+    final ConfeatureClient client =
+        ConfeatureClient.builder(SDK_KEY)
+            .pollingMode(PollingMode.manualPoll())
+            .cacheDirectory(cacheDir.toString())
+            .baseUrl(server.url("/").toString())
+            .build();
+    try {
+      assertThat(client.getValue("feature.dark-mode", false, null)).isEqualTo(false);
+      assertThat(client.forceRefresh()).isTrue();
+      assertThat(client.forceRefresh()).isFalse();
+      assertThat(server.getRequestCount()).isEqualTo(2);
+      assertThat(client.getValue("feature.dark-mode", false, null)).isEqualTo(true);
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
   void getValue_afterCloseReturnsDefault(@TempDir Path cacheDir) {
     final ConfeatureClient client =
         ConfeatureClient.builder(SDK_KEY)

@@ -135,6 +135,16 @@ val user = User.builder("alice@example.com")
 | `PollingMode.lazyLoad(cacheRefreshIntervalSeconds)`                 | Fetches on first `getValue` after staleness. Default 60s.                       |
 | `PollingMode.manualPoll()`                                          | Customer explicitly calls `forceRefresh`.                                       |
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log gives the reason,
+`insecure_redirect`.
+
+If you set an `http` base URL yourself, a redirect from it to `https` is not
+followed either. Set the `https` address directly.
+
 ## Flag overrides (LocalOnly)
 
 ```kotlin

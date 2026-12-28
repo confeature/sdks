@@ -12,6 +12,7 @@ import java.time.Duration
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * OkHttp-based fetcher that pulls `config_v6.json` from the Confeature CDN.
@@ -55,6 +56,31 @@ public class ConfigFetcher internal constructor(
             var end = s.length
             while (end > 0 && s[end - 1] == '/') end--
             return if (end == s.length) s else s.substring(0, end)
+        }
+
+        /**
+         * The OkHttp client a fetcher sends its requests with, unless it is handed another.
+         *
+         * SECURITY: the request URL carries the SDK key, so OkHttp must not follow a redirect that
+         * changes scheme: https to http would send the key in clear text. It checks every hop.
+         */
+        internal fun newHttpClient(timeout: Duration): OkHttpClient = OkHttpClient.Builder()
+            .followSslRedirects(false)
+            .connectTimeout(timeout)
+            .readTimeout(timeout)
+            .callTimeout(timeout)
+            .build()
+
+        /**
+         * Whether [resp] is a redirect, left unfollowed by OkHttp, from https to a target that is
+         * not https. A target OkHttp cannot parse or request is not one: nothing could be sent to
+         * it.
+         */
+        private fun isInsecureRedirect(resp: Response): Boolean {
+            val location = resp.header("Location")
+            if (location == null || !resp.isRedirect || !resp.request.isHttps) return false
+            val target = resp.request.url.resolve(location)
+            return target != null && !target.isHttps
         }
 
         private val HEX: CharArray = "0123456789ABCDEF".toCharArray()
@@ -181,11 +207,7 @@ public class ConfigFetcher internal constructor(
         val resolvedTimeout = timeout
             ?.takeIf { !it.isZero && !it.isNegative }
             ?: Duration.ofSeconds(30)
-        httpClient = OkHttpClient.Builder()
-            .connectTimeout(resolvedTimeout)
-            .readTimeout(resolvedTimeout)
-            .callTimeout(resolvedTimeout)
-            .build()
+        httpClient = newHttpClient(resolvedTimeout)
         this.callFactory = callFactory ?: httpClient
         val resolvedBase = if (baseUrl.isNullOrEmpty()) DEFAULT_BASE_URL else trimRightSlash(baseUrl)
         url = buildUrl(resolvedBase, sdkKey)
@@ -215,22 +237,7 @@ public class ConfigFetcher internal constructor(
             // never passed on, and fetch never throws.
             return fail("invalid_request")
         }
-        if (!prevETag.isNullOrEmpty()) {
-            try {
-                builder.header("If-None-Match", prevETag)
-            } catch (e: IllegalArgumentException) {
-                // OkHttp refuses the stored ETag as a header value (e.g. non-ASCII bytes a server
-                // sent — OkHttp reads response headers leniently). Failing here would fail every
-                // later fetch, the bad ETag being stored and persisted; instead the conditional
-                // header is dropped, the full config is fetched, and its ETag replaces the stored
-                // one. OkHttp checks before it sets, so the builder is unchanged. The message,
-                // which quotes the value, is not passed on.
-                logger.warning(
-                    "ConfigFetcher: the stored ETag is not a valid header value; fetching without" +
-                        " If-None-Match. sdkKey=${SdkKey.redact(sdkKey)}",
-                )
-            }
-        }
+        addIfNoneMatch(builder, prevETag)
         val req = builder.build()
         return try {
             callFactory.newCall(req).execute().use { resp ->
@@ -298,6 +305,7 @@ public class ConfigFetcher internal constructor(
                             }
                         }
                     }
+                    isInsecureRedirect(resp) -> fail("insecure_redirect")
                     else -> {
                         val reason = "HTTP $code"
                         logger.error(
@@ -316,6 +324,24 @@ public class ConfigFetcher internal constructor(
             // simple name is logged, to tell the cases apart — a class name carries no key; its
             // message, which could quote the request URL, is never passed on.
             fail("network_error", e.javaClass.simpleName.ifEmpty { "RuntimeException" })
+        }
+    }
+
+    private fun addIfNoneMatch(builder: Request.Builder, prevETag: String?) {
+        if (prevETag.isNullOrEmpty()) return
+        try {
+            builder.header("If-None-Match", prevETag)
+        } catch (e: IllegalArgumentException) {
+            // OkHttp refuses the stored ETag as a header value (e.g. non-ASCII bytes a server
+            // sent — OkHttp reads response headers leniently). Failing here would fail every
+            // later fetch, the bad ETag being stored and persisted; instead the conditional
+            // header is dropped, the full config is fetched, and its ETag replaces the stored
+            // one. OkHttp checks before it sets, so the builder is unchanged. The message,
+            // which quotes the value, is not passed on.
+            logger.warning(
+                "ConfigFetcher: the stored ETag is not a valid header value; fetching without" +
+                    " If-None-Match. sdkKey=${SdkKey.redact(sdkKey)}",
+            )
         }
     }
 

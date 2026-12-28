@@ -5,10 +5,10 @@
  * keyed URL is never sent over http after an https request.
  *
  * The fetch mocks here answer `redirect: "manual"` with the 30x itself, the
- * way a server runtime does; the browser branches are told apart by the
- * `isSecureContext` they are handed. That a secure-context browser really
- * blocks the downgrade is observed in a real browser, not here (the issue's
- * acceptance criterion).
+ * way a server runtime does; the browser branches are told apart by the global
+ * scope they are handed. That a browser on an https page really blocks the
+ * downgrade is observed in a real browser, not here (the issue's acceptance
+ * criterion).
  *
  * @vitest-environment node
  */
@@ -21,6 +21,7 @@ const ORIGIN = "https://cdn.example.test/configuration-files/k/config_v6.json?sd
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 /** The URL a `fetch` mock was called with, whatever form it took. */
@@ -49,14 +50,28 @@ describe("redirectRuntime — which redirect policy a runtime gets", () => {
     expect(redirectRuntime({})).toBe("server");
     expect(redirectRuntime(globalThis)).toBe("server");
   });
-  test("isSecureContext true → secure-browser", () => {
-    expect(redirectRuntime({ isSecureContext: true })).toBe("secure-browser");
+  test("a browser on an https page → secure-browser", () => {
+    const scope = { isSecureContext: true, location: new URL("https://app.example.test/") };
+    expect(redirectRuntime(scope)).toBe("secure-browser");
   });
-  test("isSecureContext false → insecure-browser", () => {
-    expect(redirectRuntime({ isSecureContext: false })).toBe("insecure-browser");
+  test.each([
+    ["http://app.example.test/", false],
+    ["http://localhost:3000/", true],
+    ["http://127.0.0.1:3000/", true],
+    ["file:///index.html", true],
+    ["about:srcdoc", true],
+  ])("a browser on %s (isSecureContext %s) → insecure-browser", (page, isSecureContext) => {
+    expect(redirectRuntime({ isSecureContext, location: new URL(page) })).toBe("insecure-browser");
+  });
+  test("a browser scope without a location → insecure-browser", () => {
+    expect(redirectRuntime({ isSecureContext: true })).toBe("insecure-browser");
   });
   test("a non-boolean isSecureContext is not a browser", () => {
-    expect(redirectRuntime({ isSecureContext: "yes" })).toBe("server");
+    const scope = { isSecureContext: "yes", location: new URL("https://app.example.test/") };
+    expect(redirectRuntime(scope)).toBe("server");
+  });
+  test("a server runtime with a location is not a browser (deno --location)", () => {
+    expect(redirectRuntime({ location: new URL("https://app.example.test/") })).toBe("server");
   });
 });
 
@@ -169,7 +184,7 @@ describe("fetchGuardingRedirects — server runtime (own hop loop)", () => {
 });
 
 describe("fetchGuardingRedirects — browser runtimes", () => {
-  test("secure context: fetch follows (mixed-content blocking refuses a downgrade)", async () => {
+  test("https page: fetch follows (mixed-content blocking refuses a downgrade)", async () => {
     const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     const result = await fetchGuardingRedirects(ORIGIN, { method: "GET" }, "secure-browser");
     expect("response" in result).toBe(true);
@@ -177,7 +192,7 @@ describe("fetchGuardingRedirects — browser runtimes", () => {
     expect(spy.mock.calls[0]![1]?.redirect).toBe("follow");
   });
 
-  test("insecure context: manual, and an opaqueredirect is refused — even https → https", async () => {
+  test("any other page: manual, and an opaqueredirect is refused — even https → https", async () => {
     const opaque = { type: "opaqueredirect", status: 0, headers: new Headers() } as Response;
     const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(opaque);
     expect(await fetchGuardingRedirects(ORIGIN, {}, "insecure-browser")).toEqual({
@@ -187,10 +202,20 @@ describe("fetchGuardingRedirects — browser runtimes", () => {
     expect(spy.mock.calls[0]![1]?.redirect).toBe("manual");
   });
 
-  test("insecure context: a non-redirect answer passes through", async () => {
+  test("any other page: a non-redirect answer passes through", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
     const result = await fetchGuardingRedirects(ORIGIN, {}, "insecure-browser");
     expect("response" in result && result.response.status).toBe(200);
+  });
+
+  test("a page on http://localhost sends one manual fetch, and refuses its redirect", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("location", new URL("http://localhost:3000/"));
+    const opaque = { type: "opaqueredirect", status: 0, headers: new Headers() } as Response;
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(opaque);
+    expect(await fetchGuardingRedirects(ORIGIN, {})).toEqual({ refused: "insecure_redirect" });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(spy.mock.calls[0]![1]?.redirect).toBe("manual");
   });
 
   test("the runtime defaults to this one's (node → server)", async () => {

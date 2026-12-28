@@ -12,7 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
-import okhttp3.Interceptor;
+import java.util.function.Consumer;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -128,12 +129,16 @@ public final class ConfigFetcher implements AutoCloseable {
   }
 
   /**
-   * Test seam — package-private, never public API: {@code interceptor}, when non-null, is added to
-   * the OkHttp client as an application interceptor, so a test can make the transport raise an
-   * unchecked exception and reach {@link #fetch(String)}'s last-resort catch.
+   * Test seam — package-private, never public API: {@code customizer}, when non-null, receives the
+   * builder of the OkHttp client after the fetcher's own settings, so a test can add an interceptor
+   * or trust a test certificate.
    */
   ConfigFetcher(
-      String baseUrl, String sdkKey, Duration timeout, Logger logger, Interceptor interceptor) {
+      String baseUrl,
+      String sdkKey,
+      Duration timeout,
+      Logger logger,
+      Consumer<OkHttpClient.Builder> customizer) {
     Objects.requireNonNull(sdkKey, "sdkKey");
     this.sdkKey = sdkKey;
     this.logger = Objects.requireNonNull(logger, "logger");
@@ -142,13 +147,16 @@ public final class ConfigFetcher implements AutoCloseable {
         (timeout == null || timeout.isZero() || timeout.isNegative())
             ? Duration.ofSeconds(30)
             : timeout;
+    // SECURITY: the request URL carries the SDK key, so OkHttp must not follow a redirect that
+    // changes scheme: https to http would send the key in clear text. It checks every hop.
     final OkHttpClient.Builder clientBuilder =
         new OkHttpClient.Builder()
+            .followSslRedirects(false)
             .connectTimeout(resolvedTimeout)
             .readTimeout(resolvedTimeout)
             .callTimeout(resolvedTimeout);
-    if (interceptor != null) {
-      clientBuilder.addInterceptor(interceptor);
+    if (customizer != null) {
+      customizer.accept(clientBuilder);
     }
     this.httpClient = clientBuilder.build();
 
@@ -220,22 +228,7 @@ public final class ConfigFetcher implements AutoCloseable {
               .get()
               .header("User-Agent", userAgent)
               .header("Accept", "application/json");
-      if (prevETag != null && !prevETag.isEmpty()) {
-        try {
-          builder.header("If-None-Match", prevETag);
-        } catch (IllegalArgumentException refused) {
-          // A stored ETag OkHttp refuses as a header value (a byte outside
-          // HTAB / SP / VCHAR — OkHttp reads a response header leniently, so a
-          // non-ASCII ETag can reach the cache). Sending it would throw on
-          // every fetch; dropping it makes this fetch unconditional, and its
-          // 200 replaces the ETag, so the next fetch heals. OkHttp's message
-          // quotes the value; it is never passed on.
-          logger.warning(
-              "ConfigFetcher: dropped a stored ETag that is not a valid header value; fetching"
-                  + " without If-None-Match. sdkKey="
-                  + SdkKey.redact(sdkKey));
-        }
-      }
+      addIfNoneMatch(builder, prevETag);
       req = builder.build();
     } catch (IllegalArgumentException e) {
       // Only a malformed base URL gets here; OkHttp's message quotes the
@@ -294,6 +287,9 @@ public final class ConfigFetcher implements AutoCloseable {
           return FetchResult.failed("MALFORMED_JSON");
         }
       }
+      if (isInsecureRedirect(resp)) {
+        return fail("insecure_redirect");
+      }
       final String reason = "HTTP " + code;
       logger.error(
           "ConfigFetcher: fetch failed. sdkKey=" + SdkKey.redact(sdkKey) + " reason=" + reason,
@@ -312,9 +308,42 @@ public final class ConfigFetcher implements AutoCloseable {
     }
   }
 
+  /**
+   * Whether {@code resp} is a redirect, left unfollowed by OkHttp, from https to a target that is
+   * not https. A target OkHttp cannot parse or request is not one: nothing could be sent to it.
+   */
+  private static boolean isInsecureRedirect(Response resp) {
+    final String location = resp.header("Location");
+    if (location == null || !resp.isRedirect() || !resp.request().isHttps()) {
+      return false;
+    }
+    final HttpUrl target = resp.request().url().resolve(location);
+    return target != null && !target.isHttps();
+  }
+
   /** Logs a fixed reason code and returns it as a failed {@link FetchResult}. */
   private FetchResult fail(String reason) {
     return fail(reason, null);
+  }
+
+  private void addIfNoneMatch(Request.Builder builder, String prevETag) {
+    if (prevETag == null || prevETag.isEmpty()) {
+      return;
+    }
+    try {
+      builder.header("If-None-Match", prevETag);
+    } catch (IllegalArgumentException refused) {
+      // A stored ETag OkHttp refuses as a header value (a byte outside
+      // HTAB / SP / VCHAR — OkHttp reads a response header leniently, so a
+      // non-ASCII ETag can reach the cache). Sending it would throw on
+      // every fetch; dropping it makes this fetch unconditional, and its
+      // 200 replaces the ETag, so the next fetch heals. OkHttp's message
+      // quotes the value; it is never passed on.
+      logger.warning(
+          "ConfigFetcher: dropped a stored ETag that is not a valid header value; fetching"
+              + " without If-None-Match. sdkKey="
+              + SdkKey.redact(sdkKey));
+    }
   }
 
   /**

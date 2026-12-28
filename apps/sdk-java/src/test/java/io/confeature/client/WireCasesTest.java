@@ -4,12 +4,16 @@ package io.confeature.client;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.confeature.client.internal.ConfigFetcher;
+import io.confeature.client.internal.ConfigFetcherProbe;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -68,52 +72,139 @@ final class WireCasesTest {
     final String sdkKey =
         WireCaseAssertions.sdkKeyFor(wireCase, WireCaseAssertions.DEFAULT_SDK_KEY);
 
-    // The mock transport maps server.behavior (#490) onto a MockWebServer
-    // SocketPolicy: "respond" (default / absent) delivers the nominal
-    // response; "timeout" hangs past the client timeout; "close-mid-response"
-    // drops the socket mid-body. An unrecognised value fails loudly inside
-    // buildMockResponse (never falls through to respond).
-    String behavior = (String) server.get("behavior");
-    if (behavior == null || behavior.isEmpty()) {
-      behavior = "respond";
-    }
+    final String behavior = behaviorOf(id, server);
 
     // The timeout case needs a short deadline so the suite stays fast; every
     // other behaviour keeps a generous budget. Mirrors sdk-go's 100ms cut.
     final Duration requestTimeout =
         behavior.equals("timeout") ? Duration.ofMillis(300) : Duration.ofSeconds(5);
 
-    final MockWebServer mockServer = new MockWebServer();
+    final Map<String, Object> redirect = (Map<String, Object>) server.get("redirect");
+    final MockResponse answer = buildMockResponse(server, behavior);
+    final MockWebServer mockServer = originFor(id, (String) given.get("originScheme"));
+    // The http target gives the case's valid answer, so a fetcher that follows a downgrade
+    // succeeds here and fails the case.
+    final MockWebServer httpTarget = new MockWebServer();
     try {
-      mockServer.start();
-      mockServer.enqueue(buildMockResponse(server, behavior));
+      serve(answer, redirect, mockServer, httpTarget);
+      final ConfigFetcher.FetchResult result =
+          fetchFrom(mockServer, sdkKey, requestTimeout, (String) given.get("previousEtag"));
 
-      final ConfigFetcher.FetchResult result;
-      try (ConfigFetcher fetcher =
-          new ConfigFetcher(
-              mockServer.url("/").toString(), sdkKey, requestTimeout, new TestLogger())) {
-        final String prevETag = (String) given.get("previousEtag");
-        result = fetcher.fetch(prevETag == null ? "" : prevETag);
-      }
-
-      // fetch() is synchronous, so every request it made has arrived; the
-      // bounded wait only keeps a regression from hanging the suite.
-      final RecordedRequest recorded = mockServer.takeRequest(5, TimeUnit.SECONDS);
-      assertThat(recorded).as("fetcher MUST issue an HTTP request (case %s)", id).isNotNull();
-      assertThat(mockServer.getRequestCount())
-          .as("fetcher MUST issue exactly one HTTP request (case %s)", id)
-          .isEqualTo(1);
-      // The target of the raw request line, query excluded.
-      final String path = ConfigFetcherTest.rawTarget(recorded).split("\\?", 2)[0];
-      WireCaseAssertions.assertWireCase(
-          id,
-          wireCase,
-          sdkKey,
-          new WireCaseAssertions.SentRequest(path, recorded.getHeader("If-None-Match")),
-          result);
+      final Integer downgraded = redirect == null ? null : httpTarget.getRequestCount();
+      final WireCaseAssertions.SentRequest sent = sentRequest(id, mockServer, downgraded);
+      WireCaseAssertions.assertWireCase(id, wireCase, sdkKey, sent, result);
     } finally {
       mockServer.shutdown();
+      httpTarget.shutdown();
     }
+  }
+
+  /**
+   * How the mock transport acts for a case (#490): its {@code server.behavior}, {@code respond}
+   * when absent or empty. A redirect goes with {@code respond} only.
+   */
+  private static String behaviorOf(String id, Map<String, Object> server) {
+    final String given = (String) server.get("behavior");
+    final String behavior = given == null || given.isEmpty() ? "respond" : given;
+    if (server.get("redirect") != null && !behavior.equals("respond")) {
+      Assertions.fail(id + ": server.redirect is defined only with behavior respond");
+    }
+    return behavior;
+  }
+
+  /**
+   * The first request {@code origin} received once the fetch has returned. It must be the only one
+   * unless the case redirects, which is when {@code downgradeTargetRequests} is not null.
+   */
+  private static WireCaseAssertions.SentRequest sentRequest(
+      String id, MockWebServer origin, Integer downgradeTargetRequests) throws Exception {
+    // fetch() is synchronous, so every request it made has arrived; the
+    // bounded wait only keeps a regression from hanging the suite.
+    final RecordedRequest recorded = origin.takeRequest(5, TimeUnit.SECONDS);
+    assertThat(recorded).as("fetcher MUST issue an HTTP request (case %s)", id).isNotNull();
+    if (downgradeTargetRequests == null) {
+      assertThat(origin.getRequestCount())
+          .as("fetcher MUST issue exactly one HTTP request (case %s)", id)
+          .isEqualTo(1);
+    }
+    // The target of the raw request line, query excluded.
+    final String path = ConfigFetcherTest.rawTarget(recorded).split("\\?", 2)[0];
+    return new WireCaseAssertions.SentRequest(
+        path,
+        recorded.getHeader("If-None-Match"),
+        origin.url("/").scheme(),
+        downgradeTargetRequests);
+  }
+
+  /** Starts both servers and has them give the case's answer, after its redirect if it has one. */
+  private static void serve(
+      MockResponse answer,
+      Map<String, Object> redirect,
+      MockWebServer origin,
+      MockWebServer httpTarget)
+      throws IOException {
+    origin.start();
+    httpTarget.start();
+    httpTarget.enqueue(answer);
+    if (redirect == null) {
+      origin.enqueue(answer);
+    } else {
+      origin.setDispatcher(
+          redirectOnce(redirect, answer, authority(origin), authority(httpTarget)));
+    }
+  }
+
+  private static ConfigFetcher.FetchResult fetchFrom(
+      MockWebServer origin, String sdkKey, Duration requestTimeout, String prevETag) {
+    try (ConfigFetcher fetcher =
+        ConfigFetcherProbe.customized(
+            origin.url("/").toString(),
+            sdkKey,
+            requestTimeout,
+            new TestLogger(),
+            TlsLoopback::trust)) {
+      return fetcher.fetch(prevETag == null ? "" : prevETag);
+    }
+  }
+
+  /** An unstarted server on the scheme a case asks for; no scheme means http. */
+  private static MockWebServer originFor(String id, String scheme) {
+    if (scheme == null || scheme.equals("http")) {
+      return new MockWebServer();
+    }
+    assertThat(scheme).as("%s: unsupported given.originScheme", id).isEqualTo("https");
+    return TlsLoopback.httpsServer();
+  }
+
+  /**
+   * Answers the first request with the case's redirect and every later one with {@code answer}. In
+   * the {@code location} template, {@code {origin}} is {@code httpTarget} for an http location and
+   * {@code origin} for an https one; {@code {samePath}} is the path and query as sent.
+   */
+  private static Dispatcher redirectOnce(
+      Map<String, Object> redirect, MockResponse answer, String origin, String httpTarget) {
+    final AtomicBoolean redirected = new AtomicBoolean();
+    final String template = (String) redirect.get("location");
+    return new Dispatcher() {
+      @Override
+      public MockResponse dispatch(RecordedRequest request) {
+        if (redirected.getAndSet(true)) {
+          return answer;
+        }
+        final String authority = template.startsWith("http://") ? httpTarget : origin;
+        return new MockResponse()
+            .setResponseCode((Integer) redirect.get("status"))
+            .setHeader(
+                "Location",
+                template
+                    .replace("{origin}", authority)
+                    .replace("{samePath}", ConfigFetcherTest.rawTarget(request)));
+      }
+    };
+  }
+
+  private static String authority(MockWebServer server) {
+    return server.getHostName() + ":" + server.getPort();
   }
 
   /**

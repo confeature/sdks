@@ -38,7 +38,7 @@ final class WireCaseAssertions {
 
   /** Every {@code given} field this consumer reads; any other FAILS the case (#803 FR-003). */
   private static final Set<String> KNOWN_GIVEN =
-      new HashSet<>(Arrays.asList("previousEtag", "sdkKey", "baseUrl"));
+      new HashSet<>(Arrays.asList("previousEtag", "sdkKey", "baseUrl", "originScheme"));
 
   /** Every {@code expected} field this consumer reads; any other FAILS the case. */
   private static final Set<String> KNOWN_EXPECTED =
@@ -50,18 +50,36 @@ final class WireCaseAssertions {
               "hasConfig",
               "errorClass",
               "requestUrlPrefix",
-              "requestPath"));
+              "requestPath",
+              "downgradeTargetRequests",
+              "failureReason"));
 
   private WireCaseAssertions() {}
 
-  /** The one request a fetch sent, as it arrived: its path (query excluded) and If-None-Match. */
+  /**
+   * The request a fetch sent (the first one, when it was redirected), as it arrived: its path
+   * (query excluded) and If-None-Match, plus how the suite served it.
+   */
   static final class SentRequest {
     final String path;
     final String ifNoneMatch;
 
+    /** The scheme the origin was served on, or {@code null} when the suite does not choose it. */
+    final String originScheme;
+
+    /** The count taken at the http target, or {@code null} when no redirect was served. */
+    final Integer downgradeTargetRequests;
+
     SentRequest(String path, String ifNoneMatch) {
+      this(path, ifNoneMatch, null, null);
+    }
+
+    SentRequest(
+        String path, String ifNoneMatch, String originScheme, Integer downgradeTargetRequests) {
       this.path = path;
       this.ifNoneMatch = ifNoneMatch;
+      this.originScheme = originScheme;
+      this.downgradeTargetRequests = downgradeTargetRequests;
     }
   }
 
@@ -154,7 +172,8 @@ final class WireCaseAssertions {
 
   /**
    * Judges one fetch against its case: the fields read, the request sent and the outcome. {@code
-   * sent} is the one request the fetch made; the caller has already checked there was exactly one.
+   * sent} is the request the fetch made; unless the case redirects it, the caller has already
+   * checked there was exactly one.
    */
   @SuppressWarnings("unchecked")
   static void assertWireCase(
@@ -180,6 +199,7 @@ final class WireCaseAssertions {
         .isEqualTo(requestPathFor(wireCase, sdkKey));
     assertRequestUrlPrefix(id, given, expected, sdkKey);
     assertIfNoneMatch(id, sent.ifNoneMatch, expected);
+    assertRedirect(id, wireCase, sent);
 
     // ---- Outcome assertions -------------------------------------------
     if (expected.containsKey("hasConfig")) {
@@ -187,6 +207,12 @@ final class WireCaseAssertions {
           .as("hasConfig (case %s)", id)
           .isEqualTo(expected.get("hasConfig"));
     }
+    assertOutcome(id, expected, sdkKey, result);
+  }
+
+  /** Checks the status a case expects, and what must come with it. */
+  private static void assertOutcome(
+      String id, Map<String, Object> expected, String sdkKey, ConfigFetcher.FetchResult result) {
     final String outcome = (String) expected.get("outcome");
     switch (outcome) {
       case "fetched":
@@ -208,17 +234,20 @@ final class WireCaseAssertions {
         assertThat(result.getStatus())
             .as("outcome=failed (case %s, error=%s)", id, result.getError())
             .isEqualTo(ConfigFetcher.Status.FAILED);
-        final String expectedClass = (String) expected.get("errorClass");
-        assertThat(javaErrorToClass(result.getError()))
-            .as(
-                "errorClass mapping for case %s (raw error=%s) MUST be %s",
-                id, result.getError(), expectedClass)
-            .isEqualTo(expectedClass);
+        assertErrorClass(id, expected, result.getError());
         assertThat(result.getBody()).as("failed outcome must NOT carry a body").isNull();
+        assertFailureReason(id, expected, sdkKey, result.getError());
         break;
       default:
         throw new IllegalStateException("unknown outcome: " + outcome);
     }
+  }
+
+  private static void assertErrorClass(String id, Map<String, Object> expected, String reason) {
+    final String expectedClass = (String) expected.get("errorClass");
+    assertThat(javaErrorToClass(reason))
+        .as("errorClass mapping for case %s (raw error=%s) MUST be %s", id, reason, expectedClass)
+        .isEqualTo(expectedClass);
   }
 
   /**
@@ -232,7 +261,8 @@ final class WireCaseAssertions {
    *       (per ConfigCat only 403/404 are invalid-SDK-key statuses; 401 is retryable)
    *   <li>{@code timeout} → {@code timeout}
    *   <li>any other {@code HTTP <status>}, {@code network_error}, {@code body_read_failed}, {@code
-   *       too_many_redirects}, {@code invalid_request} → {@code fetchFailed}
+   *       too_many_redirects}, {@code insecure_redirect}, {@code invalid_request} → {@code
+   *       fetchFailed}
    * </ul>
    *
    * <p>Mirrors sdk-go's {@code goErrorToClass}.
@@ -254,11 +284,51 @@ final class WireCaseAssertions {
       case "network_error":
       case "body_read_failed":
       case "too_many_redirects":
+      case "insecure_redirect":
       case "invalid_request":
         return "fetchFailed";
       default:
         return reason.startsWith("HTTP ") ? "fetchFailed" : "unmapped:" + reason;
     }
+  }
+
+  /**
+   * Checks that the suite served what the case describes, then that the http target of a redirect
+   * received exactly the allowed number of requests.
+   */
+  @SuppressWarnings("unchecked")
+  private static void assertRedirect(String id, Map<String, Object> wireCase, SentRequest sent) {
+    final Object scheme = ((Map<String, Object>) wireCase.get("given")).get("originScheme");
+    if (scheme != null) {
+      assertThat(sent.originScheme).as("%s: scheme the origin is served on", id).isEqualTo(scheme);
+    }
+    final Object allowed =
+        ((Map<String, Object>) wireCase.get("expected")).get("downgradeTargetRequests");
+    if (allowed == null && ((Map<String, Object>) wireCase.get("server")).get("redirect") == null) {
+      return;
+    }
+    assertThat(sent.downgradeTargetRequests)
+        .as("%s: this suite served no redirect and counted no http target", id)
+        .isNotNull();
+    if (allowed != null) {
+      assertThat(sent.downgradeTargetRequests)
+          .withFailMessage(
+              "%s: requests to the http downgrade target: expected %s, got %s",
+              id, allowed, sent.downgradeTargetRequests)
+          .isEqualTo(allowed);
+    }
+  }
+
+  /** Checks the fixed reason, and that it carries neither the key nor a URL. */
+  private static void assertFailureReason(
+      String id, Map<String, Object> expected, String sdkKey, String reason) {
+    if (expected.get("failureReason") == null) {
+      return;
+    }
+    assertThat(reason)
+        .as("%s: failure reason", id)
+        .isEqualToIgnoringCase((String) expected.get("failureReason"))
+        .doesNotContain(sdkKey, "://");
   }
 
   private static void assertResultingEtag(

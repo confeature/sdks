@@ -18,10 +18,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Reaches {@link ConfigFetcher#fetch(String)}'s last-resort {@code RuntimeException} catch through
- * the package-private interceptor seam: the transport raises an unchecked exception whose message
- * quotes the request URL — key included — and the fetch must end as the fixed {@code
- * network_error}, logging the exception's simple class name and never its message — in
- * sdk-android's line shape, {@code reason=network_error exception=<SimpleName>}.
+ * the package-private client seam: the transport raises an unchecked exception whose message quotes
+ * the request URL — key included — and the fetch must end as the fixed {@code network_error},
+ * logging the exception's simple class name and never its message — in sdk-android's line shape,
+ * {@code reason=network_error exception=<SimpleName>}.
  */
 final class ConfigFetcherUncheckedErrorTest {
 
@@ -73,7 +73,12 @@ final class ConfigFetcherUncheckedErrorTest {
   private static ConfigFetcher.FetchResult fetchThrough(
       Interceptor interceptor, RecordingLogger logger) {
     try (ConfigFetcher fetcher =
-        new ConfigFetcher("http://127.0.0.1:9", KEY, Duration.ofSeconds(2), logger, interceptor)) {
+        new ConfigFetcher(
+            "http://127.0.0.1:9",
+            KEY,
+            Duration.ofSeconds(2),
+            logger,
+            client -> client.addInterceptor(interceptor))) {
       return assertDoesNotThrow(() -> fetcher.fetch(""));
     }
   }

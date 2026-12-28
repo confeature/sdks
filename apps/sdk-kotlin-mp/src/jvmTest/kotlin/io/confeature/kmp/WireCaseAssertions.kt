@@ -32,7 +32,7 @@ internal object WireCaseAssertions {
         "confeature-sdk-1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 
     /** Every `given` / `expected` field this suite reads; any other one fails the case (#803). */
-    private val KNOWN_GIVEN_FIELDS = setOf("previousEtag", "sdkKey", "baseUrl")
+    private val KNOWN_GIVEN_FIELDS = setOf("previousEtag", "sdkKey", "baseUrl", "originScheme")
     private val KNOWN_EXPECTED_FIELDS = setOf(
         "outcome",
         "errorClass",
@@ -41,13 +41,27 @@ internal object WireCaseAssertions {
         "hasConfig",
         "requestUrlPrefix",
         "requestPath",
+        "downgradeTargetRequests",
+        "failureReason",
     )
 
     /**
-     * The one request a fetch sent: its path as it arrived on the wire (query excluded), the full
-     * URL it was sent to, and its If-None-Match.
+     * The request a fetch sent (the first one, when it was redirected): its path, query excluded, as
+     * it arrived on the wire or, for a redirect case, as the mock received it; the full URL it was
+     * sent to; and its If-None-Match.
      */
-    data class SentRequest(val path: String, val url: String, val ifNoneMatch: String?)
+    data class SentRequest(
+        val path: String,
+        val url: String,
+        val ifNoneMatch: String?,
+        val redirect: SentRedirect? = null,
+    )
+
+    /**
+     * The redirect a suite really sent: the scheme it was sent from, and how many requests then
+     * reached the http target.
+     */
+    data class SentRedirect(val originScheme: String, val downgradeTargetRequests: Int)
 
     /** The corpus's cases by id, in corpus order; an empty corpus fails rather than passing. */
     fun casesById(): Map<String, JsonObject> {
@@ -101,7 +115,8 @@ internal object WireCaseAssertions {
 
     /**
      * Judges one fetch against its case: the fields read, the request sent and the outcome. [sent]
-     * is the one request the fetch made; the caller has already checked there was exactly one.
+     * is the request the fetch made (the first one, when it was redirected); unless the case
+     * redirects it, the caller has already checked there was exactly one.
      */
     fun assertWireCase(
         id: String,
@@ -125,10 +140,38 @@ internal object WireCaseAssertions {
             assertTrue(sent.url.startsWith(prefix), "case=$id request URL ${sent.url} must start with $prefix")
         }
         assertIfNoneMatch(id, sent.ifNoneMatch, expected)
+        assertRedirect(id, wireCase, sent.redirect)
         (expected["hasConfig"] as? JsonPrimitive)?.content?.toBooleanStrict()?.let { hasConfig ->
             assertEquals(hasConfig, result.body != null, "case=$id hasConfig")
         }
         assertOutcome(id, expected, result)
+        assertFailureReason(id, expected, sdkKey, result.error)
+    }
+
+    /**
+     * Checks that the suite really sent the redirect the case describes, then that its http target
+     * received exactly the allowed number of requests.
+     */
+    private fun assertRedirect(id: String, wireCase: JsonObject, sent: SentRedirect?) {
+        val scheme = field(wireCase["given"] as JsonObject, "originScheme")
+        val allowed = field(wireCase["expected"] as JsonObject, "downgradeTargetRequests")?.toInt()
+        val redirect = (wireCase["server"] as JsonObject)["redirect"]
+        if (scheme == null && allowed == null && redirect == null) return
+        assertNotNull(sent, "$id: this suite sent no redirect")
+        assertEquals(scheme, sent!!.originScheme, "$id: scheme the redirect was sent from")
+        if (allowed != null) {
+            assertTrue(
+                sent.downgradeTargetRequests == allowed,
+                "$id: requests to the http downgrade target: expected $allowed, got ${sent.downgradeTargetRequests}",
+            )
+        }
+    }
+
+    /** Checks the fixed reason, and that it carries neither the key nor a URL. */
+    private fun assertFailureReason(id: String, expected: JsonObject, sdkKey: String, reason: String) {
+        val wanted = field(expected, "failureReason") ?: return
+        assertEquals(wanted, reason.lowercase(), "$id: failure reason")
+        assertTrue(sdkKey !in reason && "://" !in reason, "$id: the failure reason is not key-free")
     }
 
     /**
@@ -141,7 +184,7 @@ internal object WireCaseAssertions {
      *   only 403/404 are invalid-SDK-key statuses; 401 is retryable)
      * - [ConfigFetcher.TIMEOUT] → `timeout`
      * - any other `HTTP <status>`, `network_error`, `body_read_failed`, `too_many_redirects`,
-     *   `invalid_request` → `fetchFailed`
+     *   `insecure_redirect`, `invalid_request` → `fetchFailed`
      *
      * Mirrors sdk-java's `javaErrorToClass` and sdk-go's `goErrorToClass`.
      */
@@ -152,6 +195,7 @@ internal object WireCaseAssertions {
         ConfigFetcher.NETWORK_ERROR,
         ConfigFetcher.BODY_READ_FAILED,
         ConfigFetcher.TOO_MANY_REDIRECTS,
+        ConfigFetcher.INSECURE_REDIRECT,
         ConfigFetcher.INVALID_REQUEST,
         -> "fetchFailed"
         else -> if (reason.startsWith("HTTP ")) "fetchFailed" else "unmapped:$reason"

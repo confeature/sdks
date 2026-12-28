@@ -71,6 +71,21 @@ unrecognised key never throws: the client logs `INVALID_SDK_KEY` (with the key r
 continues. The key is never logged raw and never used as a cache file name (a SHA-256-derived
 32-char suffix is used instead).
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log gives the reason,
+`insecure_redirect`.
+
+In a browser, the SDK follows redirects only on an `https` page. The browser
+itself blocks the `http` address there, and the log says `network_error`. On any
+other page, `http://localhost` included, every redirect is refused with
+`insecure_redirect`, because the browser hides its target.
+
+If you set an `http` base URL yourself, the redirects that start from it are not
+checked.
+
 ## Architecture
 
 - HTTP: Ktor Client 3.x (multiplatform, per-target engines: CIO/JVM, OkHttp/Android, Darwin/iOS, Js/JS).
