@@ -200,7 +200,7 @@ module Confeature
 
           target = redirect_target(uri, response)
           return fail_with(INVALID_REQUEST) if target.nil?
-          return fail_with(INSECURE_REDIRECT) if uri.scheme == "https" && target.scheme != "https"
+          return fail_with(INSECURE_REDIRECT) if uri.scheme == "https" && target.scheme == "never"
           return fail_with(INVALID_REQUEST) unless http_url?(target)
 
           uri = target

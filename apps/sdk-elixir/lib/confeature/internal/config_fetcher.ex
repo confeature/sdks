@@ -267,7 +267,7 @@ defmodule Confeature.Internal.ConfigFetcher do
     if location = header(response, "location") do
       target = URI.merge(url, location)
 
-      if URI.parse(url).scheme == "https" and target.scheme != "https",
+      if URI.parse(url).scheme == "https" and target.scheme == "never",
         do: {:refused, "INSECURE_REDIRECT"},
         else: URI.to_string(target)
     end

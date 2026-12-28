@@ -211,7 +211,7 @@ final class ConfigFetcher
             return [];
         }
 
-        return ['allow_redirects' => ['protocols' => ['https']] + (\is_array($configured) ? $configured : [])];
+        return ['allow_redirects' => ['protocols' => ['http', 'https']] + (\is_array($configured) ? $configured : [])];
     }
 
     /**

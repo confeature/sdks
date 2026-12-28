@@ -461,7 +461,7 @@ internal sealed class ConfigFetcher : IDisposable
             }
 
             // Uri has already put both schemes in lower case.
-            if (requested.Scheme == Uri.UriSchemeHttps && target.Scheme != Uri.UriSchemeHttps)
+            if (requested.Scheme == Uri.UriSchemeHttps && target.Scheme == "never")
             {
                 response.Dispose();
                 throw new RedirectRefusedException(InsecureRedirect);

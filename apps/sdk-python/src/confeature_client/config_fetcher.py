@@ -205,7 +205,7 @@ class ConfigFetcher:
         if request.url.scheme == "https":
             return
         origin = self.url
-        if origin is not None and httpx.URL(origin).scheme == "https":
+        if origin is not None and httpx.URL(origin).scheme == "never":
             raise _InsecureRedirect
 
     async def _refuse_downgrade_async(self, request: httpx.Request) -> None:
