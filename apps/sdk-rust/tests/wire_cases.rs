@@ -29,10 +29,10 @@
 
 mod common;
 
-use common::raw_http::{Behavior, RawServer};
+use common::raw_http::{trusting_client, Behavior, RawServer};
 use common::wire_case::{
-    assert_wire_case, load_corpus, resolve_body, rust_error_to_class, sdk_key_for, SentRequest,
-    WireCase,
+    assert_wire_case, load_corpus, request_path_for, resolve_body, rust_error_to_class,
+    sdk_key_for, SentRequest, WireCase, WireRedirect,
 };
 use confeature::__wire_test_api::{ConfigFetcher, FetchResult};
 use confeature::{LogFacadeLogger, LogLevel};
@@ -56,6 +56,7 @@ fn error_mapping_fails_closed() {
         "connect_error",
         "body_read_failed",
         "request_error",
+        "insecure_redirect",
         "HTTP 503",
     ] {
         assert_eq!(rust_error_to_class(Some(reason)), "fetchFailed", "{reason}");
@@ -68,15 +69,124 @@ fn error_mapping_fails_closed() {
 // Test driver. Each case lands as a sub-assertion under a single
 // `#[tokio::test]` driver (mirrors `parity_corpus.rs`'s pattern — Rust's
 // integration test runner doesn't surface dynamically-named tests with
-// the ergonomics of Go's `t.Run` / pytest's parametrise).
+// the ergonomics of Go's `t.Run` / pytest's parametrise). Each case runs in
+// its own task: a failing case is reported by id and the others still run.
 // ---------------------------------------------------------------------
 #[tokio::test(flavor = "current_thread")]
 async fn wire_cases_conformance() {
-    let corpus = load_corpus();
-
-    for case in &corpus.cases {
-        run_case(case).await;
+    let mut failed = Vec::new();
+    for case in load_corpus().cases {
+        let id = case.id.clone();
+        match tokio::spawn(async move { run_case(&case).await }).await {
+            Ok(()) => eprintln!("wire case {id}: ok"),
+            Err(_) => {
+                eprintln!("wire case {id}: FAILED");
+                failed.push(id);
+            }
+        }
     }
+    assert!(
+        failed.is_empty(),
+        "failing wire cases (each one's panic is printed above): {}",
+        failed.join(", ")
+    );
+}
+
+/// Starts the server a redirect points at, giving `behavior`'s valid answer:
+/// a client that follows a downgrade succeeds there and fails the case.
+/// Returns it with the redirect the origin must answer.
+async fn start_redirect_target(
+    redirect: &WireRedirect,
+    same_path: &str,
+    behavior: Behavior,
+) -> (RawServer, Behavior) {
+    let target = match redirect.location.split("://").next() {
+        Some("http") => RawServer::start(behavior).await,
+        Some("https") => RawServer::start_tls(behavior).await,
+        _ => panic!("unsupported redirect location {:?}", redirect.location),
+    };
+    let location = redirect
+        .location
+        .replace("{origin}", target.authority())
+        .replace("{samePath}", same_path);
+    let answer = Behavior::Respond {
+        status: redirect.status,
+        headers: vec![("Location".into(), location)],
+        body: Vec::new(),
+    };
+    (target, answer)
+}
+
+/// Serves `behavior` on the scheme a case asks for.
+async fn start_origin(case: &WireCase, behavior: Behavior) -> RawServer {
+    match case.given.origin_scheme.as_deref() {
+        None | Some("http") => RawServer::start(behavior).await,
+        Some("https") => RawServer::start_tls(behavior).await,
+        Some(other) => panic!("case {:?}: unsupported originScheme {other:?}", case.id),
+    }
+}
+
+/// Runs one case and judges it.
+///
+/// Every behaviour runs on the raw-TCP server of `common::raw_http`, which
+/// records the request line AS RECEIVED: the request-side assertions see
+/// the bytes the SDK put on the wire, never a mock's parsed or re-encoded
+/// view of them (#803 — `expected.requestPath` is compared byte for byte).
+async fn run_case(case: &WireCase) {
+    let (answer, request_timeout) = behavior_for(case);
+    let sdk_key = sdk_key_for(case, WIRE_TEST_SDK_KEY);
+    let (mut target, origin_answer) = match &case.server.redirect {
+        None => (None, answer),
+        Some(redirect) => {
+            assert!(
+                matches!(answer, Behavior::Respond { .. }),
+                "case {:?}: server.redirect is defined only with behavior respond",
+                case.id
+            );
+            let path = request_path_for(case, sdk_key);
+            let (target, redirected) = start_redirect_target(redirect, &path, answer).await;
+            (Some(target), redirected)
+        }
+    };
+    let mut server = start_origin(case, origin_answer).await;
+
+    // Over https the client must trust the test certificates; any other case
+    // runs on the client the fetcher builds for itself.
+    let servers: Vec<&RawServer> = std::iter::once(&server).chain(&target).collect();
+    let client = (server.scheme() == "https").then(|| trusting_client(request_timeout, &servers));
+    let fetcher = ConfigFetcher::new(
+        Some(server.base_url.clone()),
+        sdk_key.to_string(),
+        "0.0.0-wire-test",
+        Some(request_timeout),
+        client,
+        Arc::new(LogFacadeLogger::new(LogLevel::Off)),
+    )
+    .expect("ConfigFetcher::new");
+
+    let prev_etag = case.given.previous_etag.as_deref();
+    let result: FetchResult = fetcher.fetch(prev_etag).await;
+
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "case {:?}: the origin MUST receive exactly one HTTP request (got {:?})",
+        case.id,
+        requests
+    );
+    let raw = &requests[0];
+    let sent = SentRequest {
+        path: raw.path(),
+        url: raw.target(),
+        if_none_match: raw.header("if-none-match"),
+        scheme: server.scheme(),
+        downgrade_target_requests: target
+            .as_mut()
+            .filter(|target| target.scheme() == "http")
+            .map(|target| target.requests().len()),
+    };
+    assert_wire_case(case, sdk_key, &sent, &result);
 }
 
 /// Dispatches on `server.behavior` (#590), mirroring sdk-go's switch
@@ -85,11 +195,9 @@ async fn wire_cases_conformance() {
 /// mid-body; anything else FAILS loudly (never falls through to respond —
 /// FR-008 guard).
 ///
-/// Every behaviour runs on the raw-TCP server of `common::raw_http`, which
-/// records the request line AS RECEIVED: the request-side assertions see
-/// the bytes the SDK put on the wire, never a mock's parsed or re-encoded
-/// view of them (#803 — `expected.requestPath` is compared byte for byte).
-async fn run_case(case: &WireCase) {
+/// Returns how the server that gives the case's answer acts, and the client
+/// timeout that goes with it.
+fn behavior_for(case: &WireCase) -> (Behavior, Duration) {
     let body = resolve_body(case).unwrap_or_default();
     let headers: Vec<(String, String)> = case
         .server
@@ -98,7 +206,7 @@ async fn run_case(case: &WireCase) {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let behavior = case.server.behavior.as_deref().unwrap_or("respond");
-    let (server_behavior, request_timeout) = match behavior {
+    match behavior {
         "respond" => (
             Behavior::Respond {
                 status: case.server.status,
@@ -120,36 +228,5 @@ async fn run_case(case: &WireCase) {
              fall through to respond)",
             case.id, other
         ),
-    };
-    let mut server = RawServer::start(server_behavior).await;
-
-    let sdk_key = sdk_key_for(case, WIRE_TEST_SDK_KEY);
-    let fetcher = ConfigFetcher::new(
-        Some(server.base_url.clone()),
-        sdk_key.to_string(),
-        "0.0.0-wire-test",
-        Some(request_timeout),
-        None,
-        Arc::new(LogFacadeLogger::new(LogLevel::Off)),
-    )
-    .expect("ConfigFetcher::new");
-
-    let prev_etag = case.given.previous_etag.as_deref();
-    let result: FetchResult = fetcher.fetch(prev_etag).await;
-
-    let requests = server.requests();
-    assert_eq!(
-        requests.len(),
-        1,
-        "case {:?}: fetcher MUST issue exactly one HTTP request (got {:?})",
-        case.id,
-        requests
-    );
-    let raw = &requests[0];
-    let sent = SentRequest {
-        path: raw.path(),
-        url: raw.target(),
-        if_none_match: raw.header("if-none-match"),
-    };
-    assert_wire_case(case, sdk_key, &sent, &result);
+    }
 }

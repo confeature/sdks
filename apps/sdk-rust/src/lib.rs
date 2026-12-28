@@ -67,7 +67,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// keeps these types out of rustdoc; semver guarantees do NOT apply.
 #[doc(hidden)]
 pub mod __wire_test_api {
-    pub use crate::internal::config_fetcher::{ConfigFetcher, FetchResult, FetchStatus};
+    pub use crate::internal::config_fetcher::{
+        default_client_builder, ConfigFetcher, FetchResult, FetchStatus,
+    };
 }
 
 /// Test-only access to the internal ConfigCat-parity evaluator, used by

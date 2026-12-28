@@ -65,6 +65,9 @@ serde_json = "1"
 # Rust SDK is pinned to 0.1.5 and consumed by `tests/api_surface_conformance.rs`
 # only. The dev-dependency scope keeps it out of the production crate graph.
 configcat = "0.1.5"
+# A loopback https origin whose certificate is made during the test.
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [lib]
 name = "confeature"

@@ -10,13 +10,23 @@
 //! Every accepted connection is recorded and answered with the same
 //! [`Behavior`]; [`RawServer::requests`] returns them all, so a test can
 //! also assert how many requests the SDK issued.
+//!
+//! [`RawServer::start_tls`] serves the same over https, with a certificate
+//! made for that server; [`trusting_client`] builds the SDK's own HTTP client
+//! with that certificate added to its trusted roots.
 
 #![allow(dead_code)]
 
+use confeature::__wire_test_api::default_client_builder;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tokio_rustls::rustls::crypto::ring;
+use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::TlsAcceptor;
 
 /// One request head as received.
 #[derive(Debug, Clone)]
@@ -68,29 +78,64 @@ pub enum Behavior {
 
 pub struct RawServer {
     pub base_url: String,
+    /// The certificate an https client must trust; `None` over http.
+    certificate: Option<reqwest::Certificate>,
     rx: mpsc::UnboundedReceiver<RawRequest>,
     handle: tokio::task::JoinHandle<()>,
 }
 
 impl RawServer {
+    /// Serves `behavior` over http.
     pub async fn start(behavior: Behavior) -> Self {
+        Self::serve_on("http", None, behavior).await
+    }
+
+    /// Serves `behavior` over https.
+    pub async fn start_tls(behavior: Behavior) -> Self {
+        Self::serve_on("https", Some(make_identity()), behavior).await
+    }
+
+    async fn serve_on(scheme: &str, tls: Option<TlsIdentity>, behavior: Behavior) -> Self {
+        let (acceptor, certificate) = tls.unzip();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind raw listener");
-        let base_url = format!("http://{}", listener.local_addr().expect("local_addr"));
+        let address = listener.local_addr().expect("local_addr");
+        let base_url = format!("{scheme}://{address}");
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let tx = tx.clone();
                 let behavior = behavior.clone();
-                tokio::spawn(serve(socket, tx, behavior));
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Some(acceptor) = acceptor else {
+                        return serve(socket, tx, behavior).await;
+                    };
+                    // A failed handshake carries no request to record; the
+                    // client under test reports it as a failed fetch.
+                    if let Ok(socket) = acceptor.accept(socket).await {
+                        serve(socket, tx, behavior).await;
+                    }
+                });
             }
         });
         Self {
             base_url,
+            certificate,
             rx,
             handle,
         }
+    }
+
+    /// The scheme this server is served on.
+    pub fn scheme(&self) -> &str {
+        self.base_url.split("://").next().unwrap_or("")
+    }
+
+    /// The host and port this server listens on.
+    pub fn authority(&self) -> &str {
+        self.base_url.split("://").nth(1).unwrap_or("")
     }
 
     /// Every request head received so far.
@@ -109,7 +154,71 @@ impl Drop for RawServer {
     }
 }
 
-async fn serve(mut socket: TcpStream, tx: mpsc::UnboundedSender<RawRequest>, behavior: Behavior) {
+/// Accepts TLS with one certificate, and that certificate for the client.
+type TlsIdentity = (TlsAcceptor, reqwest::Certificate);
+
+/// A self-signed identity for 127.0.0.1. Its key exists only in this process.
+// ring is deprecated for its lack of post-quantum algorithms, which a loopback
+// test does not need.
+#[allow(deprecated)]
+fn make_identity() -> TlsIdentity {
+    let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])
+        .expect("make a test certificate");
+    let certificate =
+        reqwest::Certificate::from_der(made.cert.der()).expect("read the test certificate");
+    let key = PrivateKeyDer::Pkcs8(made.key_pair.serialize_der().into());
+    // The provider is named: several may be compiled into a test binary.
+    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .expect("TLS server config");
+    (TlsAcceptor::from(Arc::new(config)), certificate)
+}
+
+/// The SDK's own HTTP client, trusting the certificates of `servers` as well.
+/// Everything else, the redirect policy included, is what the SDK ships.
+pub fn trusting_client(timeout: Duration, servers: &[&RawServer]) -> reqwest::Client {
+    // rustls is the TLS stack the crate ships with; a dev-dependency also
+    // compiles native-tls into reqwest, which would otherwise win here.
+    let shipped = default_client_builder(timeout).use_rustls_tls();
+    servers
+        .iter()
+        .filter_map(|server| server.certificate.clone())
+        .fold(shipped, |builder, certificate| {
+            builder.add_root_certificate(certificate)
+        })
+        .build()
+        .expect("build the trusting client")
+}
+
+fn push_headers(head: &mut String, headers: &[(String, String)]) {
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+}
+
+/// The head of a complete answer, up to its blank line.
+fn respond_head(status: u16, headers: &[(String, String)], body_len: usize) -> String {
+    let reason = reqwest::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("Status");
+    let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
+    push_headers(&mut head, headers);
+    // A 304 carries no body; everything else is length-delimited.
+    if status != 304 {
+        head.push_str(&format!("Content-Length: {body_len}\r\n"));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    head
+}
+
+async fn serve<S>(mut socket: S, tx: mpsc::UnboundedSender<RawRequest>, behavior: Behavior)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let Some(request) = read_head(&mut socket).await else {
         return;
     };
@@ -122,19 +231,7 @@ async fn serve(mut socket: TcpStream, tx: mpsc::UnboundedSender<RawRequest>, beh
             headers,
             body,
         } => {
-            let reason = reqwest::StatusCode::from_u16(status)
-                .ok()
-                .and_then(|s| s.canonical_reason())
-                .unwrap_or("Status");
-            let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
-            for (k, v) in &headers {
-                head.push_str(&format!("{k}: {v}\r\n"));
-            }
-            // A 304 carries no body; everything else is length-delimited.
-            if status != 304 {
-                head.push_str(&format!("Content-Length: {}\r\n", body.len()));
-            }
-            head.push_str("Connection: close\r\n\r\n");
+            let head = respond_head(status, &headers, body.len());
             let _ = socket.write_all(head.as_bytes()).await;
             if status != 304 {
                 let _ = socket.write_all(&body).await;
@@ -147,9 +244,7 @@ async fn serve(mut socket: TcpStream, tx: mpsc::UnboundedSender<RawRequest>, beh
         }
         Behavior::CloseMidBody { headers, body } => {
             let mut head = String::from("HTTP/1.1 200 OK\r\n");
-            for (k, v) in &headers {
-                head.push_str(&format!("{k}: {v}\r\n"));
-            }
+            push_headers(&mut head, &headers);
             head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len() + 4096));
             let _ = socket.write_all(head.as_bytes()).await;
             let _ = socket.write_all(&body[..body.len().min(16)]).await;
@@ -161,7 +256,7 @@ async fn serve(mut socket: TcpStream, tx: mpsc::UnboundedSender<RawRequest>, beh
 
 /// Reads up to the blank line ending the head. The bytes are kept as
 /// received; only the split into lines happens here.
-async fn read_head(socket: &mut TcpStream) -> Option<RawRequest> {
+async fn read_head<S: AsyncRead + Unpin>(socket: &mut S) -> Option<RawRequest> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
