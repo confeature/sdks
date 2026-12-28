@@ -55,6 +55,11 @@ it("accepts listed pages with punctuation, fragments and queries in literal exam
     ),
   ).toEqual([]);
 });
+it("preserves punctuation in explicit destinations but trims sentence punctuation", () => {
+  for (const example of ["[Go](" + go + "!)", "[go]: " + go + "!", '<a href="' + go + '!">Go</a>'])
+    expect(pageFindings(example, pages)).toHaveLength(1);
+  expect(pageFindings("Visit " + go + "!", pages)).toEqual([]);
+});
 it("rejects the former README destination without disclosing query values", () => {
   const before = "[Docs](" + go + ")";
   const after = before.replace(go, landing + "docs/sdks/go?key=dummy");
@@ -141,10 +146,10 @@ it("includes CDATA text when reading a location", async () => {
 
 it("fails on timeout or HTTP errors", async () => {
   const fetch = stub();
-  fetch.mockRejectedValueOnce(new Error("timeout"));
-  await expect(livePages()).rejects.toThrow(/sitemap.xml/);
+  fetch.mockRejectedValueOnce(new DOMException("private detail", "TimeoutError"));
+  await expect(livePages()).rejects.toThrow(/sitemap.xml: timeout$/);
   for (const status of [302, 404, 503]) {
     fetch.mockResolvedValueOnce(new Response(xml([landing]), { status }));
-    await expect(livePages()).rejects.toThrow(/sitemap.xml/);
+    await expect(livePages()).rejects.toThrow("sitemap.xml: HTTP " + status);
   }
 });

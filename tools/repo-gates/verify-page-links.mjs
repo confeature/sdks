@@ -16,18 +16,20 @@ const services = new Set([
 ]);
 const maxBytes = 2 * 1024 * 1024;
 
+class ReadFailure extends Error {}
+
 export function readMarkdown(directory, file) {
   const path = resolve(directory, file);
   if (!path.startsWith(resolve(directory) + "/") || realpathSync(path) !== path) {
-    throw new Error("unsafe Markdown path");
+    throw new ReadFailure("unsafe Markdown path");
   }
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > maxBytes) throw new Error("invalid Markdown file");
+    if (!info.isFile() || info.size > maxBytes) throw new ReadFailure("invalid Markdown file");
     const buffer = Buffer.alloc(info.size);
     if (readSync(fd, buffer) !== info.size || fstatSync(fd).size !== info.size) {
-      throw new Error("incomplete Markdown read");
+      throw new ReadFailure("incomplete Markdown read");
     }
     return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
   } finally {
@@ -57,9 +59,14 @@ function problem(raw, pages) {
 export function pageFindings(text, pages) {
   const findings = [];
   for (const [i, line] of text.split(/\r?\n/).entries()) {
-    for (const [raw] of line.matchAll(/https?:\/\/[^\s<>"'\x60\])]+/gi)) {
+    for (const match of line.matchAll(/https?:\/\/[^\s<>"'\x60\])]+/gi)) {
+      const raw = match[0];
+      let start = match.index;
+      while (start > 0 && /\s/.test(line[start - 1])) start--;
+      const before = line.slice(Math.max(0, start - 2), start);
+      const explicit = /(?:\]\(|\]:|[<"'=])\s*$/.test(before);
       let end = raw.length;
-      while (end && ".,;:!?*".includes(raw[end - 1])) end--;
+      while (!explicit && end && ".,;:!?*".includes(raw[end - 1])) end--;
       const reason = problem(raw.slice(0, end), pages);
       if (reason) findings.push({ line: i + 1, reason });
     }
@@ -82,8 +89,9 @@ async function main() {
     let text;
     try {
       text = readMarkdown(root, file);
-    } catch {
-      throw new Error("Cannot read tracked Markdown " + label);
+    } catch (cause) {
+      const reason = cause instanceof ReadFailure ? cause.message : cause.code || "read failure";
+      throw new Error("Cannot read tracked Markdown " + label + ": " + reason, { cause });
     }
     for (const { line, reason } of pageFindings(text, pages)) {
       console.error(label + ":" + line + ": " + reason);

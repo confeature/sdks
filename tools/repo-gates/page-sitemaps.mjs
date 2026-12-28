@@ -6,21 +6,33 @@ const docs = "https://docs.confeature.io";
 const namespace = "http://www.sitemaps.org/schemas/sitemap/0.9";
 const maxBytes = 2 * 1024 * 1024;
 
+class MapFailure extends Error {}
+
 function requireMap(ok, reason) {
-  if (!ok) throw new Error(reason);
+  if (!ok) throw new MapFailure(reason);
+}
+
+function safeParser() {
+  const parser = new SaxesParser({ xmlns: true });
+  parser.on("doctype", () => {
+    throw new MapFailure("DTD refused");
+  });
+  return parser;
+}
+
+function captureText(parser, append) {
+  parser.on("text", append);
+  parser.on("cdata", append);
 }
 
 function locations(xml, index) {
   const root = index ? "sitemapindex" : "urlset";
   const entry = index ? "sitemap" : "url";
-  const parser = new SaxesParser({ xmlns: true });
+  const parser = safeParser();
   const result = [];
   const path = [];
   let value;
   let found;
-  parser.on("doctype", () => {
-    throw new Error("DTD refused");
-  });
   parser.on("opentag", ({ uri, local }) => {
     const name = uri === namespace ? local : null;
     if (!path.length) requireMap(name === root, "unexpected root");
@@ -35,11 +47,9 @@ function locations(xml, index) {
     }
     path.push(name);
   });
-  const append = (text) => {
+  captureText(parser, (text) => {
     if (value !== undefined) value += text;
-  };
-  parser.on("text", append);
-  parser.on("cdata", append);
+  });
   parser.on("closetag", () => {
     path.pop();
     if (value !== undefined) {
@@ -56,9 +66,12 @@ function locations(xml, index) {
 }
 
 async function readMap(url, signal, index = false) {
+  let stage = "network failure";
   try {
     const response = await fetch(url, { signal, redirect: "error", credentials: "omit" });
-    if (response.status !== 200 || !response.body) throw new Error("unavailable");
+    requireMap(response.status === 200, "HTTP " + response.status);
+    requireMap(response.body, "empty body");
+    stage = "unreadable response";
     const decoder = new TextDecoder("utf-8", { fatal: true });
     let bytes = 0;
     let xml = "";
@@ -67,9 +80,12 @@ async function readMap(url, signal, index = false) {
       requireMap(bytes <= maxBytes, "oversized response");
       xml += decoder.decode(chunk, { stream: true });
     }
+    stage = "invalid XML";
     return locations(xml + decoder.decode(), index);
-  } catch {
-    throw new Error("Unavailable or invalid sitemap: " + url);
+  } catch (cause) {
+    if (signal.aborted || cause?.name === "TimeoutError") stage = "timeout";
+    if (cause instanceof MapFailure) stage = cause.message;
+    throw new Error(url + ": " + stage, { cause });
   }
 }
 
