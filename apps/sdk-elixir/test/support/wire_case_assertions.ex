@@ -9,8 +9,11 @@ defmodule Confeature.Test.WireCaseAssertions do
   live-contract harness, #923), so both are judged by the same rules.
 
   The request is passed in SDK-neutral form, `%{path:, target:,
-  if_none_match:}`: the hermetic suite reads it from the raw request
-  line, the live suite from the harness's `GET /admin/requests`.
+  if_none_match:, scheme:, downgrade_requests:}`: the hermetic suite reads
+  it from the raw request line, the live suite from the harness's
+  `GET /admin/requests`. `scheme` is the origin's. `downgrade_requests` is
+  the count taken at the http target of a redirect, or nil when the suite
+  sent the SDK no redirect.
 
   Mirrors sdk-go's `wire_case_assertions_test.go` (#921) and sdk-ruby's
   `wire_case_assertions.rb` (#920). It lives under `test/support`, which
@@ -26,9 +29,10 @@ defmodule Confeature.Test.WireCaseAssertions do
   # Every `given` / `expected` field this consumer reads (#803 FR-003).
   # A field outside these lists FAILS the case — a new expectation can
   # never be skipped silently.
-  @known_given_fields ~w(previousEtag sdkKey baseUrl)
+  @known_given_fields ~w(previousEtag sdkKey baseUrl originScheme)
   @known_expected_fields ~w(outcome errorClass resultingEtag hasConfig
-                            requestHeaderIfNoneMatch requestUrlPrefix requestPath)
+                            requestHeaderIfNoneMatch requestUrlPrefix requestPath
+                            downgradeTargetRequests failureReason)
 
   # apps/sdk-elixir/test/support → the workspace root is four `..` away.
   @fixtures_dir Path.expand("../../../../packages/test-fixtures-sdk-parity/fixtures", __DIR__)
@@ -124,7 +128,9 @@ defmodule Confeature.Test.WireCaseAssertions do
   def assert_wire_case(wire_case, sdk_key, sent, result) do
     assert_only_known_fields(wire_case)
     assert_request(wire_case, sdk_key, sent)
+    assert_redirect(wire_case, sent)
     assert_outcome(wire_case, result)
+    assert_failure_reason(wire_case, sdk_key, result)
     :ok
   end
 
@@ -140,6 +146,7 @@ defmodule Confeature.Test.WireCaseAssertions do
     - "TRANSPORT_TIMEOUT"       -> timeout       (recv/connect timeout, #490)
     - "TRANSPORT" / "EXCEPTION" -> fetchFailed   (any other transport drop,
                                    incl. a connection reset mid-response)
+    - "INSECURE_REDIRECT" / "TOO_MANY_REDIRECTS" -> fetchFailed
 
   A missing code or one outside that list maps to `"unmapped:<code>"`,
   which matches no corpus class — so it FAILS, like sdk-go's
@@ -156,6 +163,8 @@ defmodule Confeature.Test.WireCaseAssertions do
   def elixir_error_to_class("TRANSPORT_TIMEOUT"), do: "timeout"
   def elixir_error_to_class("TRANSPORT"), do: "fetchFailed"
   def elixir_error_to_class("EXCEPTION"), do: "fetchFailed"
+  def elixir_error_to_class("INSECURE_REDIRECT"), do: "fetchFailed"
+  def elixir_error_to_class("TOO_MANY_REDIRECTS"), do: "fetchFailed"
   def elixir_error_to_class(other), do: "unmapped:" <> other
 
   # The request side: the exact path as sent (compared byte for byte), no
@@ -185,6 +194,37 @@ defmodule Confeature.Test.WireCaseAssertions do
     )
 
     assert_if_none_match(id, expected, sent.if_none_match)
+  end
+
+  # The suite served what the case describes, and the http target of a
+  # redirect received exactly the allowed number of requests.
+  defp assert_redirect(wire_case, %{scheme: scheme, downgrade_requests: count}) do
+    id = wire_case["id"]
+    wanted_scheme = Map.get(wire_case["given"], "originScheme") || scheme
+    assert scheme == wanted_scheme, "#{id}: origin served on #{scheme}, not #{wanted_scheme}"
+    allowed = Map.get(wire_case["expected"], "downgradeTargetRequests")
+
+    if wire_case["server"]["redirect"] || allowed,
+      do: assert(count, "#{id}: the redirect was not sent to the SDK")
+
+    if allowed do
+      assert count == allowed,
+             "#{id}: requests to the http downgrade target: expected #{allowed}, got #{count}"
+    end
+  end
+
+  # The fixed reason, which carries neither the key nor a URL.
+  defp assert_failure_reason(wire_case, sdk_key, result) do
+    if wanted = Map.get(wire_case["expected"], "failureReason") do
+      id = wire_case["id"]
+      reason = to_string(result.error)
+
+      assert String.downcase(reason) == wanted,
+             "#{id}: failure reason #{inspect(reason)} is not #{inspect(wanted)}"
+
+      refute String.contains?(reason, sdk_key), "#{id}: the failure reason carries the SDK key"
+      refute String.contains?(reason, "://"), "#{id}: the failure reason carries a URL"
+    end
   end
 
   # A custom base must lead the request URL (custom-base-url). Checked on
@@ -252,7 +292,7 @@ defmodule Confeature.Test.WireCaseAssertions do
 
       "failed" ->
         assert result.status == :failed,
-               "case #{id}: expected :failed, got status=#{inspect(result.status)} body=#{inspect(result.body)}"
+               "case #{id}: expected :failed, got status=#{inspect(result.status)} with a config: #{result.body != nil}"
 
         mapped = elixir_error_to_class(result.error)
         wanted = Map.fetch!(expected, "errorClass")

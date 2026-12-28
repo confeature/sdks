@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 using System;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -279,10 +277,10 @@ public class ConfigFetcherTests
     public async Task Real_redirect_loop_never_leaks_the_key()
     {
         // A real loopback server answering every request with a 302 back to
-        // itself, behind the default SocketsHttpHandler (which follows up to
+        // itself, behind a customer's default client (which follows up to
         // 50 redirects, then hands back the last 3xx). The Location header
         // carries the key; nothing of it may surface.
-        using var server = new RedirectLoopServer();
+        using var server = new LoopbackServer(tls: false, request => LoopbackReply.Redirect(request.Target));
         var logger = new CapturingLogger();
         using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         using var fetcher = new ConfigFetcher(
@@ -290,9 +288,26 @@ public class ConfigFetcherTests
 
         var result = await fetcher.FetchAsync(null, CancellationToken.None);
 
-        server.RequestCount.Should().BeGreaterThan(1, because: "the client must have followed the loop");
-        server.FirstRequestPath.Should().Be("/configuration-files/" + ConfigCatShapedKey + "/config_v6.json");
+        server.Requests.Should().HaveCountGreaterThan(1, because: "the client must have followed the loop");
+        server.Requests[0].Target.Should().Be("/configuration-files/" + ConfigCatShapedKey + "/config_v6.json");
         result.Status.Should().Be(FetchStatus.Failed);
+        AssertKeyFree(ConfigCatShapedKey, logger, result.Error);
+    }
+
+    [Fact]
+    public async Task Real_redirect_loop_on_the_owned_client_stops_at_the_cap()
+    {
+        using var server = new LoopbackServer(tls: false, request => LoopbackReply.Redirect(request.Target));
+        var logger = new CapturingLogger();
+        using var fetcher = new ConfigFetcher(
+            httpClient: null, server.BaseUrl, ConfigCatShapedKey, "0.1.0", TimeSpan.FromSeconds(10), logger);
+
+        var result = await fetcher.FetchAsync(null, CancellationToken.None);
+
+        server.Requests.Should().HaveCount(11, because: "the first request, then 10 redirects");
+        result.Status.Should().Be(FetchStatus.Failed);
+        result.Error.Should().Be("TOO_MANY_REDIRECTS");
+        logger.AllMessages.Should().ContainSingle();
         AssertKeyFree(ConfigCatShapedKey, logger, result.Error);
     }
 
@@ -433,89 +448,6 @@ public class ConfigFetcherTests
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-
-    /// <summary>
-    /// Minimal HTTP/1.1 loopback server: every request gets a 302 whose
-    /// Location is the request's own path, then the connection closes.
-    /// </summary>
-    private sealed class RedirectLoopServer : IDisposable
-    {
-        private readonly TcpListener _listener;
-        private readonly CancellationTokenSource _cts = new();
-        private int _requestCount;
-        private string? _firstRequestPath;
-
-        public RedirectLoopServer()
-        {
-            _listener = new TcpListener(IPAddress.Loopback, 0);
-            _listener.Start();
-            var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            BaseUrl = "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
-            _ = Task.Run(AcceptLoopAsync);
-        }
-
-        public string BaseUrl { get; }
-
-        public int RequestCount => Volatile.Read(ref _requestCount);
-
-        public string? FirstRequestPath => Volatile.Read(ref _firstRequestPath);
-
-        public void Dispose()
-        {
-            _cts.Cancel();
-            _listener.Stop();
-            _cts.Dispose();
-        }
-
-        private async Task AcceptLoopAsync()
-        {
-            while (!_cts.IsCancellationRequested)
-            {
-                TcpClient client;
-                try
-                {
-                    client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)
-                {
-                    return;
-                }
-
-                _ = Task.Run(() => ServeAsync(client));
-            }
-        }
-
-        private async Task ServeAsync(TcpClient client)
-        {
-            using (client)
-            {
-                var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
-                var requestLine = await reader.ReadLineAsync().ConfigureAwait(false);
-                if (string.IsNullOrEmpty(requestLine))
-                {
-                    return;
-                }
-
-                string? header;
-                do
-                {
-                    header = await reader.ReadLineAsync().ConfigureAwait(false);
-                }
-                while (!string.IsNullOrEmpty(header));
-
-                var path = requestLine.Split(' ')[1];
-                Interlocked.CompareExchange(ref _firstRequestPath, path, null);
-                Interlocked.Increment(ref _requestCount);
-
-                var response = "HTTP/1.1 302 Found\r\nLocation: " + path
-                    + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                var bytes = Encoding.ASCII.GetBytes(response);
-                await stream.WriteAsync(bytes).ConfigureAwait(false);
-                await stream.FlushAsync().ConfigureAwait(false);
-            }
-        }
     }
 
     [Fact]

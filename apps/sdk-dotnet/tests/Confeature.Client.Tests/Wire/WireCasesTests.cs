@@ -84,26 +84,107 @@ public class WireCasesTests
 
         using var caseDoc = JsonDocument.Parse(caseJson);
         var root = caseDoc.RootElement;
-        var given = root.GetProperty("given");
-        var server = root.GetProperty("server");
         WireCaseAssertions.AssertCaseHasOnlyKnownFields(root);
 
-        // The behaviour adapter (#490) maps server.behavior onto the mock
-        // transport: "respond" (default/absent) delivers status+headers+body;
-        // "timeout" hangs past the client timeout; "close-mid-response" drops
-        // the connection mid-body. An unrecognised value FAILS the case
-        // loudly (never falls through to respond).
+        var sdkKey = WireCaseAssertions.SdkKeyFor(root, WireTestSdkKey);
+        var (sent, result) = root.GetProperty("server").TryGetProperty("redirect", out _)
+            ? await FetchRedirectedAsync(root, sdkKey)
+            : await FetchStubbedAsync(root, sdkKey);
+
+        WireCaseAssertions.AssertWireCase(root, sdkKey, sent, result);
+    }
+
+    /// <summary>
+    /// Fetches a redirect case from a TLS server, beside a clear-text server
+    /// that counts what it receives. The fetcher runs on the handler the SDK
+    /// builds for itself, so its real redirect policy is what is judged.
+    /// </summary>
+    private static async Task<(SentRequest Sent, FetchResult Result)> FetchRedirectedAsync(
+        JsonElement root, string sdkKey)
+    {
+        var id = root.GetProperty("id").GetString();
+        var server = root.GetProperty("server");
+        var redirect = server.GetProperty("redirect");
+        Assert.True(
+            (WireCaseAssertions.ReadNullableString(server, "behavior") ?? "respond") == "respond",
+            $"{id}: server.redirect is defined only with behavior respond");
+
+        // Both targets give the case's valid answer, so a fetcher that follows
+        // the downgrade succeeds and fails the case.
+        var answer = new LoopbackReply(
+            server.GetProperty("status").GetInt32(), ReadHeaderMap(server, "headers"), ResolveBody(server));
+        var answered = 0;
+        using var httpTarget = new LoopbackServer(tls: false, _ => answer);
+        using var origin = new LoopbackServer(tls: true, request =>
+        {
+            if (request.Number > 1)
+            {
+                return answer;
+            }
+
+            Interlocked.Increment(ref answered);
+            return RedirectReply(redirect, request, httpTarget.Authority);
+        });
+
+        using var fetcher = new ConfigFetcher(
+            origin.TrustedSdkHandler(), origin.BaseUrl, sdkKey, "0.0.0-wire-test", TimeSpan.FromSeconds(10), new CapturingLogger());
+        var result = await fetcher.FetchAsync(
+            WireCaseAssertions.ReadNullableString(root.GetProperty("given"), "previousEtag"), CancellationToken.None);
+
+        origin.Requests.Should().NotBeEmpty(because: $"{id}: the origin must receive the fetch");
+        var served = new ServedRedirect(Volatile.Read(ref answered), httpTarget.Requests.Count);
+        return (SentTo(origin, served), result);
+    }
+
+    private static SentRequest SentTo(LoopbackServer origin, ServedRedirect served)
+    {
+        var first = origin.Requests[0];
+        return new SentRequest(
+            first.Target.Split('?')[0],
+            first.Target,
+            first.Headers.GetValueOrDefault("If-None-Match"),
+            origin.Scheme,
+            served);
+    }
+
+    /// <summary>
+    /// The corpus's redirect as an answer to <paramref name="request"/>: an
+    /// http target is <paramref name="httpAuthority"/>, an https one the origin itself.
+    /// </summary>
+    private static LoopbackReply RedirectReply(JsonElement redirect, LoopbackRequest request, string httpAuthority)
+    {
+        var location = redirect.GetProperty("location").GetString()!;
+        var toHttp = location.StartsWith("http://", StringComparison.Ordinal);
+        return LoopbackReply.Redirect(
+            location
+                .Replace("{origin}", toHttp ? httpAuthority : request.Headers["Host"], StringComparison.Ordinal)
+                .Replace("{samePath}", request.Target, StringComparison.Ordinal),
+            redirect.GetProperty("status").GetInt32());
+    }
+
+    /// <summary>
+    /// Fetches any other case from a stub handler behind a customer's client.
+    /// The behaviour adapter (#490) maps server.behavior onto the mock
+    /// transport: "respond" (default/absent) delivers status+headers+body;
+    /// "timeout" hangs past the client timeout; "close-mid-response" drops
+    /// the connection mid-body. An unrecognised value FAILS the case
+    /// loudly (never falls through to respond).
+    /// </summary>
+    private static async Task<(SentRequest Sent, FetchResult Result)> FetchStubbedAsync(
+        JsonElement root, string sdkKey)
+    {
+        var given = root.GetProperty("given");
+        var server = root.GetProperty("server");
+
         var behavior = WireCaseAssertions.ReadNullableString(server, "behavior") ?? "respond";
 
-        // ---- Wire up the mock handler -----------------------------------
         var capturedRequest = new RequestCapture();
-        var bodyBytes = ResolveBody(server);
         using var handler = new BehaviorHandler(
             capture: capturedRequest,
             behavior: behavior,
             status: (HttpStatusCode)server.GetProperty("status").GetInt32(),
             headers: ReadHeaderMap(server, "headers"),
-            body: bodyBytes);
+            body: ResolveBody(server));
 
         // The timeout case needs a short deadline so the suite stays fast;
         // every other behaviour keeps the standard 1s budget. The test owns
@@ -114,35 +195,29 @@ public class WireCasesTests
             : TimeSpan.FromSeconds(1);
         using var httpClient = new HttpClient(handler) { Timeout = requestTimeout };
 
-        // ---- Drive the fetcher ------------------------------------------
-        // FR-003: the case's key (always a valid sdk-key-shapes.json key)
-        // and base URL, when pinned, configure the SDK.
-        var sdkKey = WireCaseAssertions.SdkKeyFor(root, WireTestSdkKey);
-        var baseUrl = WireCaseAssertions.ReadNullableString(given, "baseUrl") ?? WireTestBaseUrl;
+        // FR-003: the case's base URL, when pinned, configures the SDK.
         using var fetcher = new ConfigFetcher(
             httpClient: httpClient,
-            baseUrl: baseUrl,
+            baseUrl: WireCaseAssertions.ReadNullableString(given, "baseUrl") ?? WireTestBaseUrl,
             sdkKey: sdkKey,
             version: "0.0.0-wire-test",
             timeout: requestTimeout,
             logger: new CapturingLogger());
+        var result = await fetcher.FetchAsync(
+            WireCaseAssertions.ReadNullableString(given, "previousEtag"), CancellationToken.None);
 
-        string? previousETag = WireCaseAssertions.ReadNullableString(given, "previousEtag");
-        var result = await fetcher.FetchAsync(previousETag, CancellationToken.None);
-
-        // ---- Judge it by the shared rules ------------------------------
         capturedRequest.Request.Should().NotBeNull(
             because: "fetcher MUST issue exactly one HTTP request");
-        var sentRequest = capturedRequest.Request!;
-        var sentUri = sentRequest.RequestUri!;
-        var inmHeader = sentRequest.Headers.TryGetValues("If-None-Match", out var headerValues)
-            ? string.Join(",", headerValues)
+        return (Sent(capturedRequest.Request!), result);
+    }
+
+    private static SentRequest Sent(HttpRequestMessage request)
+    {
+        var uri = request.RequestUri!;
+        var ifNoneMatch = request.Headers.TryGetValues("If-None-Match", out var values)
+            ? string.Join(",", values)
             : null;
-        WireCaseAssertions.AssertWireCase(
-            root,
-            sdkKey,
-            new SentRequest(sentUri.AbsolutePath, sentUri.PathAndQuery, inmHeader),
-            result);
+        return new SentRequest(uri.AbsolutePath, uri.PathAndQuery, ifNoneMatch, uri.Scheme);
     }
 
     /// <summary>
@@ -152,17 +227,19 @@ public class WireCasesTests
     /// <c>TestWireCorpus_UnknownFieldFails</c>.
     /// </summary>
     [Theory]
-    [InlineData(null)]
-    [InlineData("given")]
-    [InlineData("server")]
-    [InlineData("expected")]
-    public async Task Wire_case_with_an_unknown_field_fails(string? section)
+    [InlineData("fresh-fetch-200", null)]
+    [InlineData("fresh-fetch-200", "given")]
+    [InlineData("fresh-fetch-200", "server")]
+    [InlineData("fresh-fetch-200", "expected")]
+    [InlineData("redirect-https-to-https-followed", "server", "redirect")]
+    public async Task Wire_case_with_an_unknown_field_fails(string id, string? section, string? subsection = null)
     {
         // A passing case: only the injected field can make it fail.
         var baseline = WireCaseAssertions.Cases
-            .Single(c => c.GetProperty("id").GetString() == "fresh-fetch-200");
+            .Single(c => c.GetProperty("id").GetString() == id);
         var mutated = System.Text.Json.Nodes.JsonNode.Parse(baseline.GetRawText())!.AsObject();
         var target = section is null ? mutated : mutated[section]!.AsObject();
+        target = subsection is null ? target : target[subsection]!.AsObject();
         target["unknownField803"] = true;
 
         Func<Task> act = () => Wire_case_conforms_to_corpus("unknown-field-probe", mutated.ToJsonString());
@@ -204,6 +281,8 @@ public class WireCasesTests
     [InlineData("TIMEOUT", "timeout")]
     [InlineData("NETWORK_ERROR", "fetchFailed")]
     [InlineData("CANCELLED", "fetchFailed")]
+    [InlineData("INSECURE_REDIRECT", "fetchFailed")]
+    [InlineData("TOO_MANY_REDIRECTS", "fetchFailed")]
     public void Error_mapping_maps_every_fixed_reason(string raw, string wanted)
     {
         WireCaseAssertions.MapDotnetErrorToClass(raw).Should().Be(wanted);

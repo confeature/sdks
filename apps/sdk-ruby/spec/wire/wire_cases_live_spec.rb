@@ -140,7 +140,10 @@ RSpec.describe "wire-cases.json live against the harness (Ruby, #920)", **WireCa
       sent = log.last || {}
       assert_request(wire_case, path: sent["url"].to_s.split("?", 2).first, url: sent["url"].to_s, sdk_key: sdk_key)
       assert_if_none_match(sent["ifNoneMatch"], wire_case["expected"])
-      assert_outcome(wire_case, result)
+      # The harness serves plain http and sends no redirect: a case that needs
+      # either one fails here.
+      assert_redirect(wire_case, scheme: URI(WireCasesLive::HARNESS_URL).scheme, downgrade_requests: nil)
+      assert_outcome(wire_case, result, sdk_key: sdk_key)
     end
   end
 

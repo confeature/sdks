@@ -36,7 +36,7 @@ public sealed class ConfeatureClientOptions
     /// </summary>
     public HttpClient? HttpClient { get; set; }
 
-    /// <summary>Per-request HTTP timeout. Must be positive.</summary>
+    /// <summary>HTTP timeout of a whole fetch, redirects and body included. Must be positive.</summary>
     public TimeSpan HttpTimeout { get; set; } = DefaultHttpTimeout;
 
     /// <summary>

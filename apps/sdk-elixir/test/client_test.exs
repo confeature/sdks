@@ -24,6 +24,20 @@ defmodule Confeature.ClientTest do
     end
   end
 
+  # Answers with a config once, then with HTTP 500. The fetches run in the
+  # client's process.
+  defmodule OneConfigHttp do
+    @moduledoc false
+    def get(_url, _headers, _opts) do
+      if Process.put(:one_config_served, true) do
+        {:ok, %{status_code: 500, headers: [], body: ""}}
+      else
+        body = ~s({"p":{"s":"v1"},"f":{"k":{"t":0,"v":{"b":true},"i":"v","r":[]}},"s":[]})
+        {:ok, %{status_code: 200, headers: [{"etag", "v1"}], body: body}}
+      end
+    end
+  end
+
   defp start_local_only_client(map) do
     Client.start_link(
       sdk_key: TestHelpers.sample_sdk_key(),
@@ -468,6 +482,23 @@ defmodule Confeature.ClientTest do
     test "returns :ok in LocalOnly mode without fetching" do
       {:ok, pid} = start_local_only_client(%{"feature.x" => true})
       assert Client.force_refresh(pid) == :ok
+      Client.stop(pid)
+    end
+
+    test "a failed fetch keeps the cached config" do
+      {:ok, pid} =
+        Client.start_link(
+          sdk_key: TestHelpers.sample_sdk_key(),
+          polling_mode: PollingMode.manual_poll(),
+          cache_directory: :memory,
+          logger: Logger.silent(),
+          http_client: OneConfigHttp
+        )
+
+      assert Client.get_value(pid, "k", false) == false, "the flag is true before any fetch"
+      assert Client.force_refresh(pid) == :ok
+      assert Client.force_refresh(pid) == {:error, "HTTP 500"}
+      assert Client.get_value(pid, "k", false) == true, "the flag lost its cached value"
       Client.stop(pid)
     end
   end

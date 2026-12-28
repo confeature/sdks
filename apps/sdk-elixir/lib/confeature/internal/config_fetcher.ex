@@ -11,6 +11,7 @@ defmodule Confeature.Internal.ConfigFetcher do
     - SDK key redaction in every log line (FR-013): the raw key is
       NEVER interpolated into messages;
       `Confeature.Internal.SdkKey.redact/1` is the only path.
+    - No downgrade: an https fetch follows https redirects only.
 
   The request URL is ConfigCat's `<baseUrl>/configuration-files/<sdkKey>/config_v6.json`,
   built by `config_url/2` alone (#803). The URL therefore carries the SDK
@@ -21,12 +22,13 @@ defmodule Confeature.Internal.ConfigFetcher do
   `result.status` is one of:
     - `:fetched`      — HTTP 200, fresh body + new ETag.
     - `:not_modified` — HTTP 304, caller keeps its cached body.
-    - `:failed`       — network error / non-2xx / timeout / refused key.
-      `error` is one of the fixed codes `"HTTP <status>"`,
-      `"TRANSPORT_TIMEOUT"`, `"TRANSPORT"`, `"MALFORMED_JSON"`,
-      `"EXCEPTION"`, `"INVALID_SDK_KEY"` — never the SDK key. An
-      `"EXCEPTION"` log line adds the kind — `error:<exception module>`,
-      `exit` or `throw` — never the value.
+    - `:failed`       — network error / non-2xx / timeout / refused key or
+      redirect. `error` is one of the fixed codes `"HTTP <status>"`,
+      `"TRANSPORT_TIMEOUT"`, `"TRANSPORT"`, `"INSECURE_REDIRECT"`,
+      `"TOO_MANY_REDIRECTS"`, `"MALFORMED_JSON"`, `"EXCEPTION"`,
+      `"INVALID_SDK_KEY"` — never the SDK key. An `"EXCEPTION"` log line
+      adds the kind — `error:<exception module>`, `exit` or `throw` —
+      never the value.
 
   The key and the URL are held `Confeature.Internal.Sealed`: no
   formatter, crash report or stacktrace argument renders them.
@@ -36,6 +38,9 @@ defmodule Confeature.Internal.ConfigFetcher do
   alias Confeature.Logger, as: ConfLogger
 
   @default_base_url "https://cdn.confeature.io"
+
+  @max_redirects 10
+  @redirect_statuses [301, 302, 303, 307, 308]
 
   defmodule Result do
     @moduledoc false
@@ -197,10 +202,9 @@ defmodule Confeature.Internal.ConfigFetcher do
 
   def fetch(%__MODULE__{} = fetcher, etag) do
     headers = build_headers(fetcher.user_agent, etag)
+    deadline = System.monotonic_time(:millisecond) + fetcher.timeout_ms
 
-    request_opts = [recv_timeout: fetcher.timeout_ms, timeout: fetcher.timeout_ms]
-
-    case fetcher.http_client.get(request_url(fetcher), headers, request_opts) do
+    case get(fetcher.http_client, request_url(fetcher), headers, deadline, @max_redirects) do
       {:ok, %{status_code: 304} = response} ->
         %Result{status: :not_modified, etag: header(response, "etag")}
 
@@ -209,6 +213,9 @@ defmodule Confeature.Internal.ConfigFetcher do
 
       {:ok, %{status_code: code}} when is_integer(code) ->
         fail(fetcher, "HTTP #{code}")
+
+      {:refused, code} ->
+        fail(fetcher, code)
 
       {:error, %{reason: reason}} ->
         fail(fetcher, transport_error(reason))
@@ -227,6 +234,46 @@ defmodule Confeature.Internal.ConfigFetcher do
     # well: only its kind is logged.
     kind, _value -> fail(fetcher, "EXCEPTION", Atom.to_string(kind))
   end
+
+  # GETs `url` and walks its redirects, `redirects_left` at most. `deadline`
+  # covers the whole chain: each hop gets the time left, and nothing is sent
+  # after it.
+  defp get(http_client, url, headers, deadline, redirects_left) do
+    ms_left = deadline - System.monotonic_time(:millisecond)
+
+    if ms_left <= 0 do
+      {:error, %{reason: :timeout}}
+    else
+      result = http_client.get(url, headers, recv_timeout: ms_left, timeout: ms_left)
+
+      case redirect_target(result, url) do
+        nil -> result
+        {:refused, code} -> {:refused, code}
+        _target when redirects_left == 0 -> {:refused, "TOO_MANY_REDIRECTS"}
+        target -> get(http_client, target, headers, deadline, redirects_left - 1)
+      end
+    end
+  end
+
+  # The URL a redirect leads to, resolved against the URL it answered, or nil
+  # when the result is not a redirect.
+  #
+  # SECURITY: each URL carries the SDK key, so after an https request only an
+  # https target is requested. The rule is checked on each hop, and `URI` has
+  # already put both schemes in lower case. No `Referer` is sent: it would
+  # hand the keyed URL to the next host.
+  defp redirect_target({:ok, %{status_code: code} = response}, url)
+       when code in @redirect_statuses do
+    if location = header(response, "location") do
+      target = URI.merge(url, location)
+
+      if URI.parse(url).scheme == "https" and target.scheme != "https",
+        do: {:refused, "INSECURE_REDIRECT"},
+        else: URI.to_string(target)
+    end
+  end
+
+  defp redirect_target(_result, _url), do: nil
 
   defp fail(fetcher, code, kind \\ nil) do
     log_failure(fetcher, code, kind)

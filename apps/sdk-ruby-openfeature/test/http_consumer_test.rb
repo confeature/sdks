@@ -87,16 +87,18 @@ class HttpConsumerTest < Minitest::Test
     end
   end
 
-  def test_native_refresh_does_not_follow_an_out_of_origin_redirect
+  def test_a_redirected_refresh_that_fails_leaves_the_provider_not_ready
     start_client(Confeature::PollingMode.manual_poll)
     config_url = ORIGIN + "/configuration-files/#{KEY}/config_v6.json"
     redirect = stub_request(:get, config_url).to_return(
       status: 302, headers: { "Location" => "http://127.0.0.1:1/" }
     )
+    target = stub_request(:get, "http://127.0.0.1:1/").to_return(status: 503)
 
     refresh = @native.force_refresh
-    assert_equal [false, "HTTP 302"], [refresh.success, refresh.error]
+    assert_equal [false, "HTTP 503"], [refresh.success, refresh.error]
     assert_requested redirect, times: 1
+    assert_requested target, times: 1
     cold = evaluate
     assert_equal [true, "PROVIDER_NOT_READY"], [cold.value, cold.error_code]
     assert_empty new_requests

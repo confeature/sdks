@@ -6,18 +6,23 @@ Covers:
     wrong flag_overrides type, wrong logger type).
   - `close()` is idempotent.
   - context manager (`__enter__` / `__exit__`) calls close.
+  - a failed fetch keeps the cached config.
   - LocalOnly mode skips network setup (no poll thread spawned).
   - GC finaliser path — marked skip (timing-dependent).
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from pytest_httpx import HTTPXMock
 
 from confeature_client import (
     ConfeatureClient,
     FlagOverrides,
     LazyLoad,
+    ManualPoll,
     MapOverrideDataSource,
     OverrideBehaviour,
 )
@@ -181,6 +186,23 @@ class TestContextManager:
         async with client:
             assert client.get_value("a", False) is True
         assert client._closed is True
+
+
+class TestFailedFetch:
+    def test_flags_keep_the_value_of_the_last_fetched_config(
+        self, httpx_mock: HTTPXMock, tmp_path: Path
+    ) -> None:
+        flag = {"t": 0, "v": {"b": True}, "i": "v", "r": []}
+        httpx_mock.add_response(json={"p": {"s": "v1"}, "f": {"k": flag}, "s": []})
+        httpx_mock.add_response(status_code=500)
+        with ConfeatureClient(
+            _SDK_KEY, ManualPoll(), cache_dir=tmp_path, logger=CapturingLogger()
+        ) as client:
+            assert client.get_value("k", False) is False, "the flag is true before any fetch"
+            assert client.force_refresh().success is True
+            assert client.force_refresh().success is False
+            assert len(httpx_mock.get_requests()) == 2
+            assert client.get_value("k", False) is True, "the flag lost its cached value"
 
 
 class TestLocalOnlyModeSkipsNetwork:

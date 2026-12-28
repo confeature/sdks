@@ -5,8 +5,9 @@ defmodule Confeature.Internal.HttpClient do
 
   alias Mint.HTTP1
 
-  # A poll owns one passive connection. Never replay a key-bearing URL at
-  # a redirect destination or return the URL in an error.
+  # Each GET owns one passive connection. A redirect is returned to the
+  # caller, never followed: the URL carries the SDK key, and the caller
+  # decides where it may go. No error returns the URL.
   def get(url, headers, opts) do
     timeout = Keyword.fetch!(opts, :timeout)
     deadline = System.monotonic_time(:millisecond) + timeout
@@ -107,6 +108,10 @@ defmodule Confeature.Internal.HttpClient do
     case event do
       {:status, ^ref, status} ->
         consume(rest, conn, ref, deadline, %{response | status_code: status, headers: []})
+
+      # The body of a redirect is never used: do not wait for it.
+      {:headers, ^ref, headers} when response.status_code in 300..399 ->
+        {:ok, %{response | headers: response.headers ++ headers, body: ""}}
 
       {:headers, ^ref, headers} ->
         consume(rest, conn, ref, deadline, %{response | headers: response.headers ++ headers})

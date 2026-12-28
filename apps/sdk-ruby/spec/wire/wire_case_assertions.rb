@@ -22,16 +22,19 @@ module WireCaseAssertions
   # Every `given` / `expected` field this consumer reads (#803 FR-003).
   # A field outside these lists FAILS the case — a new expectation can
   # never be skipped silently.
-  KNOWN_GIVEN_FIELDS = %w[previousEtag sdkKey baseUrl].freeze
+  KNOWN_GIVEN_FIELDS = %w[previousEtag sdkKey baseUrl originScheme].freeze
   KNOWN_EXPECTED_FIELDS = %w[
     outcome errorClass resultingEtag hasConfig
     requestHeaderIfNoneMatch requestUrlPrefix requestPath
+    downgradeTargetRequests failureReason
   ].freeze
 
   # The fetcher's fixed, key-free transport reasons (#803 FR-002): each is
   # a fetchFailed. Named, so an unknown reason is NOT one.
   TRANSPORT_FAILURES = [
-    "connection_reset", "network_error", Confeature::Internal::ConfigFetcher::INVALID_REQUEST
+    "connection_reset", "network_error", Confeature::Internal::ConfigFetcher::INVALID_REQUEST,
+    Confeature::Internal::ConfigFetcher::INSECURE_REDIRECT,
+    Confeature::Internal::ConfigFetcher::TOO_MANY_REDIRECTS
   ].freeze
 
   # Every case this reader runs. A case pending for sdk-ruby
@@ -150,20 +153,53 @@ module WireCaseAssertions
     end
   end
 
-  def assert_outcome(wire_case, result)
+  # The suite served what the case describes, and the http target of a
+  # redirect received exactly the allowed number of requests. `scheme` is the
+  # origin's; `downgrade_requests` is the count taken at the http target, or
+  # nil when the suite sent the SDK no redirect.
+  def assert_redirect(wire_case, scheme:, downgrade_requests:)
+    id = wire_case["id"]
+    wanted_scheme = wire_case["given"]["originScheme"] || scheme
+    expect(scheme).to eq(wanted_scheme), "#{id}: origin served on #{scheme}, not #{wanted_scheme}"
+    allowed = wire_case["expected"]["downgradeTargetRequests"]
+    return if wire_case["server"]["redirect"].nil? && allowed.nil?
+
+    expect(downgrade_requests).not_to be_nil, "#{id}: the redirect was not sent to the SDK"
+    return if allowed.nil?
+
+    expect(downgrade_requests).to eq(allowed),
+                                  "#{id}: requests to the http downgrade target: " \
+                                  "expected #{allowed}, got #{downgrade_requests.inspect}"
+  end
+
+  # The fixed reason, which carries neither the key nor a URL.
+  def assert_failure_reason(wire_case, result, sdk_key)
+    wanted = wire_case["expected"]["failureReason"]
+    return if wanted.nil?
+
+    id = wire_case["id"]
+    reason = result.error.to_s
+    expect(reason.downcase).to eq(wanted), "#{id}: failure reason #{reason.inspect} is not #{wanted.inspect}"
+    expect(reason).not_to include(sdk_key), "#{id}: the failure reason carries the SDK key"
+    expect(reason).not_to include("://"), "#{id}: the failure reason carries a URL"
+  end
+
+  def assert_outcome(wire_case, result, sdk_key:)
     expected = wire_case["expected"]
     case expected["outcome"]
-    when "fetched" then assert_fetched(result, expected)
+    when "fetched" then assert_fetched(wire_case, result)
     when "notModified" then assert_not_modified(result, expected)
     when "failed" then assert_failed(wire_case, result)
     else raise "Unknown outcome value in corpus: #{expected["outcome"].inspect}"
     end
+    assert_failure_reason(wire_case, result, sdk_key)
     assert_has_config(result, expected)
   end
 
-  def assert_fetched(result, expected)
+  def assert_fetched(wire_case, result)
+    expected = wire_case["expected"]
     expect(result.status).to eq(:fetched),
-                             "expected :fetched, got status=#{result.status.inspect} " \
+                             "case #{wire_case["id"]}: expected :fetched, got status=#{result.status.inspect} " \
                              "error=#{result.error.inspect}"
     expect(result.body).not_to be_nil
     expect(result.etag).to eq(expected["resultingEtag"]) if expected["resultingEtag"]
@@ -183,8 +219,8 @@ module WireCaseAssertions
   def assert_failed(wire_case, result)
     expected = wire_case["expected"]
     expect(result.status).to eq(:failed),
-                             "expected :failed, got status=#{result.status.inspect} " \
-                             "body=#{result.body.inspect}"
+                             "case #{wire_case["id"]}: expected :failed, got status=#{result.status.inspect} " \
+                             "with a config: #{!result.body.nil?}"
     mapped = WireCaseAssertions.error_to_class(result.error)
     expect(mapped).to eq(expected["errorClass"]),
                       "case #{wire_case["id"]}: expected errorClass=" \

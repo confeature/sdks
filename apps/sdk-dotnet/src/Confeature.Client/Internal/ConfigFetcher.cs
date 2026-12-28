@@ -22,7 +22,7 @@ namespace Confeature.Client.Internal;
 /// <list type="bullet">
 ///   <item><description>User-Agent: <c>confeature-dotnet-sdk/{Version}</c>.</description></item>
 ///   <item><description>If-None-Match: previous ETag for 304 reuse.</description></item>
-///   <item><description>Configurable request timeout (default 30s).</description></item>
+///   <item><description>Configurable timeout (default 30s) for a whole fetch, redirects and body included.</description></item>
 ///   <item><description>Cancellation propagation via <see cref="CancellationToken"/>.</description></item>
 ///   <item><description>SDK key redacted in EVERY log line + error message (FR-021).</description></item>
 /// </list>
@@ -35,14 +35,29 @@ namespace Confeature.Client.Internal;
 /// returned: every failure is reduced to a fixed reason code by
 /// <see cref="ClassifyError"/>.
 /// </para>
+/// <para>
+/// SECURITY: the same URL is sent again on a redirect, so after an https
+/// request only an https target is requested. What a runtime's own handler
+/// does differs, so the client built here follows no redirect by itself:
+/// <see cref="SendAsync"/> walks the hops and checks each one.
+/// </para>
 /// </remarks>
 internal sealed class ConfigFetcher : IDisposable
 {
     /// <summary>Production CDN base URL.</summary>
     public const string DefaultBaseUrl = "https://cdn.confeature.io";
 
-    /// <summary>Default per-request timeout (30 seconds).</summary>
+    /// <summary>Default timeout of a fetch (30 seconds).</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Reason of a fetch that was redirected from https to another scheme.</summary>
+    internal const string InsecureRedirect = "INSECURE_REDIRECT";
+
+    /// <summary>Reason of a fetch that was redirected more than <see cref="MaxRedirects"/> times.</summary>
+    internal const string TooManyRedirects = "TOO_MANY_REDIRECTS";
+
+    /// <summary>How many redirects one fetch follows.</summary>
+    internal const int MaxRedirects = 10;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -51,6 +66,7 @@ internal sealed class ConfigFetcher : IDisposable
 
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
+    private readonly TimeSpan _timeout;
     private readonly string _sdkKey;
     private readonly string _userAgent;
     private readonly Uri? _url;
@@ -65,7 +81,10 @@ internal sealed class ConfigFetcher : IDisposable
     /// <param name="baseUrl">CDN base URL. Empty/null → <see cref="DefaultBaseUrl"/>.</param>
     /// <param name="sdkKey">Required SDK key. Travels in the request path (see <see cref="BuildConfigUrl"/>).</param>
     /// <param name="version">SDK version (stamped into User-Agent).</param>
-    /// <param name="timeout">Per-request timeout. Non-positive → <see cref="DefaultTimeout"/>.</param>
+    /// <param name="timeout">
+    /// Timeout of a whole fetch with the fetcher's own client. Non-positive →
+    /// <see cref="DefaultTimeout"/>. A customer's client keeps its own.
+    /// </param>
     /// <param name="logger">Logger. Required.</param>
     public ConfigFetcher(
         HttpClient? httpClient,
@@ -74,30 +93,46 @@ internal sealed class ConfigFetcher : IDisposable
         string version,
         TimeSpan timeout,
         IConfeatureLogger logger)
+        : this(httpClient, httpClient is null ? CreateHandler() : null, baseUrl, sdkKey, version, timeout, logger)
     {
-        if (sdkKey is null)
-        {
-            throw new ArgumentNullException(nameof(sdkKey));
-        }
+    }
 
-        if (version is null)
-        {
-            throw new ArgumentNullException(nameof(version));
-        }
+    /// <summary>
+    /// Initialises a fetcher that builds and owns its client on top of
+    /// <paramref name="ownedHandler"/>, which must not follow redirects.
+    /// </summary>
+    internal ConfigFetcher(
+        HttpMessageHandler ownedHandler,
+        string? baseUrl,
+        string sdkKey,
+        string version,
+        TimeSpan timeout,
+        IConfeatureLogger logger)
+        : this(null, ownedHandler, baseUrl, sdkKey, version, timeout, logger)
+    {
+    }
 
+    private ConfigFetcher(
+        HttpClient? httpClient,
+        HttpMessageHandler? ownedHandler,
+        string? baseUrl,
+        string sdkKey,
+        string version,
+        TimeSpan timeout,
+        IConfeatureLogger logger)
+    {
+        _sdkKey = sdkKey ?? throw new ArgumentNullException(nameof(sdkKey));
+        _userAgent = "confeature-dotnet-sdk/" + (version ?? throw new ArgumentNullException(nameof(version)));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _sdkKey = sdkKey;
 
         var resolvedBase = string.IsNullOrWhiteSpace(baseUrl) ? DefaultBaseUrl : baseUrl!;
         _url = BuildConfigUrl(resolvedBase, sdkKey);
 
-        _userAgent = "confeature-dotnet-sdk/" + version;
-
-        var resolvedTimeout = timeout <= TimeSpan.Zero ? DefaultTimeout : timeout;
+        _timeout = timeout <= TimeSpan.Zero ? DefaultTimeout : timeout;
 
         if (httpClient is null)
         {
-            _httpClient = new HttpClient { Timeout = resolvedTimeout };
+            _httpClient = new HttpClient(ownedHandler!) { Timeout = _timeout };
             _ownsHttpClient = true;
         }
         else
@@ -108,6 +143,24 @@ internal sealed class ConfigFetcher : IDisposable
             // after first use (HttpClient throws). We honour the customer's
             // setting in that case.
         }
+    }
+
+    /// <summary>
+    /// The handler of the client the fetcher builds. It follows no redirect,
+    /// except in a browser: there the browser follows them itself, and with
+    /// this setting it would hide the redirect from the fetcher.
+    /// </summary>
+    internal static HttpClientHandler CreateHandler()
+    {
+        var handler = new HttpClientHandler();
+#if NET8_0_OR_GREATER
+        if (OperatingSystem.IsBrowser())
+        {
+            return handler;
+        }
+#endif
+        handler.AllowAutoRedirect = false;
+        return handler;
     }
 
     /// <summary>
@@ -204,22 +257,25 @@ internal sealed class ConfigFetcher : IDisposable
     /// </summary>
     /// <param name="exception">The caught exception.</param>
     /// <param name="cancellationToken">The caller's token (distinguishes cancel from timeout).</param>
-    /// <returns><c>CANCELLED</c>, <c>TIMEOUT</c> or <c>NETWORK_ERROR</c>.</returns>
+    /// <returns>
+    /// <c>CANCELLED</c>, <c>TIMEOUT</c>, <c>INSECURE_REDIRECT</c>,
+    /// <c>TOO_MANY_REDIRECTS</c> or <c>NETWORK_ERROR</c>.
+    /// </returns>
     internal static string ClassifyError(Exception exception, CancellationToken cancellationToken)
     {
         if (exception is OperationCanceledException)
         {
-            // HttpClient surfaces its own request timeout as a
-            // TaskCanceledException on every TFM; only the caller's token
-            // means a customer-initiated cancellation.
+            // A timeout, HttpClient's or the fetcher's, is also an
+            // OperationCanceledException; only the caller's token means a
+            // customer-initiated cancellation.
             return cancellationToken.IsCancellationRequested ? "CANCELLED" : "TIMEOUT";
         }
 
-        return "NETWORK_ERROR";
+        return exception is RedirectRefusedException refused ? refused.Reason : "NETWORK_ERROR";
     }
 
     /// <summary>
-    /// Issues a single GET. Never throws. Failures land in
+    /// Fetches the config once. Never throws. Failures land in
     /// <see cref="FetchResult.Status"/> = <see cref="FetchStatus.Failed"/>
     /// with a redacted <see cref="FetchResult.Error"/>.
     /// </summary>
@@ -241,21 +297,15 @@ internal sealed class ConfigFetcher : IDisposable
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, _url);
-            request.Headers.UserAgent.ParseAdd(_userAgent);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            if (!string.IsNullOrEmpty(previousETag))
+            // One deadline for every hop and the body. ClassifyError is given
+            // the caller's token, never this one, to tell the two apart.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (_ownsHttpClient)
             {
-                // EntityTagHeaderValue requires quoted form; use TryAddWithoutValidation
-                // since some CDNs emit weak or unquoted etags.
-                request.Headers.TryAddWithoutValidation("If-None-Match", previousETag);
+                deadline.CancelAfter(_timeout);
             }
 
-            using var response = await _httpClient.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            using var response = await SendAsync(_url, previousETag, deadline.Token).ConfigureAwait(false);
 
             var etag = response.Headers.ETag?.Tag ?? string.Empty;
 
@@ -280,15 +330,7 @@ internal sealed class ConfigFetcher : IDisposable
                         string body;
                         try
                         {
-#if NETSTANDARD2_0 || NETSTANDARD2_1
-                            body = await response.Content
-                                .ReadAsStringAsync()
-                                .ConfigureAwait(false);
-#else
-                            body = await response.Content
-                                .ReadAsStringAsync(cancellationToken)
-                                .ConfigureAwait(false);
-#endif
+                            body = await ReadBodyAsync(response, deadline.Token).ConfigureAwait(false);
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
@@ -395,6 +437,112 @@ internal sealed class ConfigFetcher : IDisposable
     }
 
     /// <summary>
+    /// Sends the GET and returns the final response. The fetcher's own client
+    /// has its redirects followed here, one checked hop at a time. A customer's
+    /// client follows them by its own policy, and only what it returns is checked.
+    /// </summary>
+    /// <param name="url">The config URL.</param>
+    /// <param name="previousETag">The ETag to send on every hop, if any.</param>
+    /// <param name="deadline">Ends the whole chain: once it fires, nothing more is sent.</param>
+    /// <exception cref="RedirectRefusedException">The redirect is not followed.</exception>
+    private async Task<HttpResponseMessage> SendAsync(Uri url, string? previousETag, CancellationToken deadline)
+    {
+        for (var followed = 0; ; followed++)
+        {
+            deadline.ThrowIfCancellationRequested();
+            var response = await SendHopAsync(url, previousETag, deadline).ConfigureAwait(false);
+
+            // A customer's client may have followed redirects before this one.
+            var requested = response.RequestMessage?.RequestUri ?? url;
+            var target = RedirectTarget(response, requested);
+            if (target is null)
+            {
+                return response;
+            }
+
+            // Uri has already put both schemes in lower case.
+            if (requested.Scheme == Uri.UriSchemeHttps && target.Scheme != Uri.UriSchemeHttps)
+            {
+                response.Dispose();
+                throw new RedirectRefusedException(InsecureRedirect);
+            }
+
+            if (!_ownsHttpClient)
+            {
+                return response;
+            }
+
+            // The body of a redirect is never read.
+            response.Dispose();
+            if (followed == MaxRedirects)
+            {
+                throw new RedirectRefusedException(TooManyRedirects);
+            }
+
+            url = target;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendHopAsync(Uri url, string? previousETag, CancellationToken deadline)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd(_userAgent);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (!string.IsNullOrEmpty(previousETag))
+        {
+            // EntityTagHeaderValue requires quoted form; use TryAddWithoutValidation
+            // since some CDNs emit weak or unquoted etags.
+            request.Headers.TryAddWithoutValidation("If-None-Match", previousETag);
+        }
+
+        return await _httpClient
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The absolute target of a redirect, or <c>null</c> when the response is
+    /// not one or its <c>Location</c> is missing or cannot be parsed.
+    /// </summary>
+    private static Uri? RedirectTarget(HttpResponseMessage response, Uri requested)
+    {
+        if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)
+            || response.Headers.Location is not { } location)
+        {
+            return null;
+        }
+
+        // Resolved from the text as sent, so every platform reads it the same way.
+        return Uri.TryCreate(requested, location.OriginalString, out var target) ? target : null;
+    }
+
+    /// <summary>Reads the body, and stops when <paramref name="deadline"/> fires.</summary>
+    private static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken deadline)
+    {
+#if NETSTANDARD2_0 || NETSTANDARD2_1
+        // This overload takes no token. The deadline ends the wait, and
+        // FetchAsync then disposes the response, which ends the read.
+        var expired = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = deadline.Register(() => expired.TrySetCanceled(deadline));
+        var read = response.Content.ReadAsStringAsync();
+        var first = await Task.WhenAny(read, expired.Task).ConfigureAwait(false);
+        if (first != read)
+        {
+            // Observes the error the disposed response gives the read.
+            _ = read.ContinueWith(
+                static ended => ended.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default);
+        }
+
+        return await first.ConfigureAwait(false);
+#else
+        return await response.Content.ReadAsStringAsync(deadline).ConfigureAwait(false);
+#endif
+    }
+
+    /// <summary>
     /// Releases the underlying <see cref="HttpClient"/> iff the fetcher
     /// constructed it. Customer-owned clients are NEVER disposed.
     /// </summary>
@@ -412,6 +560,15 @@ internal sealed class ConfigFetcher : IDisposable
     /// to assert ownership semantics.
     /// </summary>
     internal bool OwnsHttpClient => _ownsHttpClient;
+
+    /// <summary>Ends a fetch at a redirect that is not followed. Carries a fixed reason only.</summary>
+    private sealed class RedirectRefusedException : Exception
+    {
+        public RedirectRefusedException(string reason)
+            : base(reason) => Reason = reason;
+
+        public string Reason { get; }
+    }
 }
 
 /// <summary>Outcome status of a single <see cref="ConfigFetcher.FetchAsync"/> call.</summary>

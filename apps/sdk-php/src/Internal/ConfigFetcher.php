@@ -8,6 +8,7 @@ namespace Confeature\Internal;
 
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\TooManyRedirectsException;
@@ -30,6 +31,7 @@ use Psr\Log\NullLogger;
  *     quote that URL, so every transport / body error is reduced to a
  *     FIXED reason code (`classifyError`) before it reaches a log line or
  *     `FetchResult::$error`. An exception message is never passed on.
+ *   - No downgrade: an https fetch follows https redirects only.
  *
  * `FetchResult::$status` is one of:
  *   - `FetchResult::STATUS_FETCHED`      — HTTP 200, fresh body + new ETag.
@@ -44,6 +46,7 @@ final class ConfigFetcher
     public const REASON_TIMEOUT = 'timeout';
     public const REASON_CONNECT_FAILED = 'connect_failed';
     public const REASON_TOO_MANY_REDIRECTS = 'too_many_redirects';
+    public const REASON_INSECURE_REDIRECT = 'insecure_redirect';
     public const REASON_REQUEST_FAILED = 'request_failed';
     public const REASON_BODY_READ_FAILED = 'body_read_failed';
 
@@ -176,7 +179,7 @@ final class ConfigFetcher
                 'timeout' => $this->timeout,
                 'connect_timeout' => $this->timeout,
                 'http_errors' => false,
-            ]);
+            ] + $this->redirectOptions($this->url));
         } catch (\Throwable $e) {
             // The exception message may quote the URL — which holds the
             // key — so only a fixed reason code goes on.
@@ -191,6 +194,35 @@ final class ConfigFetcher
         // No persistent connection in v1 — Guzzle's underlying handler
         // closes per-request. Method retained for API symmetry with
         // the other SDKs.
+    }
+
+    /**
+     * The URL carries the SDK key, so an https fetch lets Guzzle follow
+     * https targets only, checked on each hop. An http base URL already sends
+     * the key in clear text, and a client that follows no redirect keeps
+     * following none: both keep the client's own setting.
+     *
+     * @return array{allow_redirects?: array<string, mixed>}
+     */
+    private function redirectOptions(string $url): array
+    {
+        $configured = $this->http->getConfig('allow_redirects');
+        if ($configured === false || strtolower((string) parse_url($url, PHP_URL_SCHEME)) === 'http') {
+            return [];
+        }
+
+        return ['allow_redirects' => ['protocols' => ['https']] + (\is_array($configured) ? $configured : [])];
+    }
+
+    /**
+     * Whether Guzzle refused to follow a redirect that leaves https. It then
+     * throws the 3xx response it did not follow, with the request that got it.
+     */
+    private static function isInsecureRedirect(\Throwable $e): bool
+    {
+        return $e instanceof BadResponseException
+            && intdiv($e->getResponse()->getStatusCode(), 100) === 3
+            && $e->getRequest()->getUri()->getScheme() === 'https';
     }
 
     /**
@@ -223,6 +255,10 @@ final class ConfigFetcher
     {
         if ($e instanceof TooManyRedirectsException) {
             return self::REASON_TOO_MANY_REDIRECTS;
+        }
+        // Before the timeout check: this message quotes the redirect's target.
+        if (self::isInsecureRedirect($e)) {
+            return self::REASON_INSECURE_REDIRECT;
         }
         if ($e instanceof ConnectException || $e instanceof RequestException) {
             $errno = $e->getHandlerContext()['errno'] ?? null;
