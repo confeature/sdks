@@ -34,13 +34,13 @@ FIXTURES_DIR: Path = _WORKSPACE_ROOT / "packages" / "test-fixtures-sdk-parity" /
 KNOWN_SDK_BUGS: dict[str, str] = {}
 
 
-#: Every ``given`` / ``expected`` field this reader understands (schema 1.3).
+#: Every ``given`` / ``expected`` field this reader understands (schema 1.4).
 #: A corpus field outside these sets FAILS the case (#803 FR-003): the next
 #: expectation added to the corpus cannot be skipped silently by a reader
 #: that predates it — which is how the native suites ignored
 #: ``requestUrlPrefix`` and #803 went unseen. Add a field here only together
 #: with the code that reads it.
-KNOWN_GIVEN_FIELDS = frozenset({"previousEtag", "baseUrl", "sdkKey"})
+KNOWN_GIVEN_FIELDS = frozenset({"previousEtag", "baseUrl", "sdkKey", "originScheme"})
 KNOWN_EXPECTED_FIELDS = frozenset(
     {
         "requestHeaderIfNoneMatch",
@@ -50,6 +50,8 @@ KNOWN_EXPECTED_FIELDS = frozenset(
         "hasConfig",
         "requestUrlPrefix",
         "requestPath",
+        "downgradeTargetRequests",
+        "failureReason",
     }
 )
 
@@ -142,7 +144,7 @@ def python_error_to_class(error: str | None) -> str:
         return "parseFailed"
     if error in ("HTTP 403", "HTTP 404"):
         return "invalidSdkKey"
-    if error is not None and error.startswith("HTTP "):
+    if error is not None and (error == "INSECURE_REDIRECT" or error.startswith("HTTP ")):
         return "fetchFailed"
     # Anything else is an exception's type name (``_handle_exception``).
     exc_type = getattr(httpx, error, None) if error else None
@@ -168,10 +170,14 @@ class SilentLogger(Logger):
 
 @dataclass(frozen=True)
 class CapturedRequest:
-    """The request the SDK sent: absolute (hermetic) or path + query (live)."""
+    """The request the SDK sent (the first one, when it was redirected):
+    absolute (hermetic) or path + query (live)."""
 
     url: str
     if_none_match: str | None
+    #: The count taken at the http target of a redirect, or None when the
+    #: suite sent the SDK no redirect.
+    downgrade_target_requests: int | None = None
 
 
 def mark_for(case_id: str) -> Any:
@@ -189,6 +195,35 @@ def _sdk_param(url: str) -> str | None:
     return None
 
 
+def _assert_redirect(case: dict[str, Any], request: CapturedRequest) -> None:
+    """The suite served what the case describes, and the http target received
+    exactly the allowed number of requests."""
+    case_id = case["id"]
+    scheme = urlsplit(request.url).scheme
+    want_scheme = case["given"].get("originScheme", scheme)
+    assert scheme == want_scheme, f"{case_id}: origin served on {scheme!r}, not {want_scheme!r}"
+    allowed = case["expected"].get("downgradeTargetRequests")
+    if "redirect" not in case["server"] and allowed is None:
+        return
+    got = request.downgrade_target_requests
+    assert got is not None, f"{case_id}: the redirect was not sent to the SDK"
+    if allowed is not None:
+        assert got == allowed, (
+            f"{case_id}: requests to the http downgrade target: expected {allowed}, got {got}"
+        )
+
+
+def _assert_failure_reason(case: dict[str, Any], result: FetchResult, sdk_key: str) -> None:
+    """The fixed reason, which carries neither the key nor a URL."""
+    want = case["expected"].get("failureReason")
+    if want is None:
+        return
+    reason = result.error or ""
+    assert reason.lower() == want, f"{case['id']}: failure reason {reason!r} is not {want!r}"
+    assert sdk_key not in reason, f"{case['id']}: the failure reason carries the SDK key"
+    assert "://" not in reason, f"{case['id']}: the failure reason carries a URL"
+
+
 def assert_wire_case(
     case: dict[str, Any],
     result: FetchResult,
@@ -196,14 +231,19 @@ def assert_wire_case(
     sdk_key: str,
     sdk_version: str,
 ) -> None:
-    case_id = case["id"]
-    expected = case["expected"]
-    given = case["given"]
+    _assert_known_fields(case, sdk_key)
+    _assert_request(case, request, sdk_key, sdk_version)
+    _assert_redirect(case, request)
+    _assert_outcome(case, result, sdk_key)
 
-    # ---- Fail closed on what this reader does not know (#803 FR-003) -----
+
+def _assert_known_fields(case: dict[str, Any], sdk_key: str) -> None:
+    """Fails closed on what this reader does not know (#803 FR-003)."""
+    case_id = case["id"]
+    given = case["given"]
     unknown_given = sorted(set(given) - KNOWN_GIVEN_FIELDS)
     assert not unknown_given, f"{case_id}: given fields this reader does not read: {unknown_given}"
-    unknown_expected = sorted(set(expected) - KNOWN_EXPECTED_FIELDS)
+    unknown_expected = sorted(set(case["expected"]) - KNOWN_EXPECTED_FIELDS)
     assert not unknown_expected, (
         f"{case_id}: expected fields this reader does not read: {unknown_expected}"
     )
@@ -214,7 +254,13 @@ def assert_wire_case(
             f"{case_id}: the SDK must be configured with given.sdkKey"
         )
 
-    # ---- Request side (the same checks as the TS assertWireCase) ---------
+
+def _assert_request(
+    case: dict[str, Any], request: CapturedRequest, sdk_key: str, sdk_version: str
+) -> None:
+    """The request side: the same checks as the TS assertWireCase."""
+    case_id = case["id"]
+    expected = case["expected"]
     # The parsed path as sent (still escaped, query excluded — #807 may add
     # one), compared EXACTLY: the corpus's requestPath when the case pins one
     # (its single home), else FR-001's path for the suite's key.
@@ -238,7 +284,10 @@ def assert_wire_case(
             f"{expected['requestHeaderIfNoneMatch']!r}"
         )
 
-    # ---- Outcome side -----------------------------------------------------
+
+def _assert_outcome(case: dict[str, Any], result: FetchResult, sdk_key: str) -> None:
+    case_id = case["id"]
+    expected = case["expected"]
     if "hasConfig" in expected:
         has_config = result.status == "fetched" and result.body is not None
         assert has_config == expected["hasConfig"], f"{case_id}: hasConfig"
@@ -270,5 +319,6 @@ def assert_wire_case(
             f"{case_id}: expected errorClass={expected['errorClass']!r}, "
             f"got {mapped!r} from raw error={result.error!r}"
         )
+        _assert_failure_reason(case, result, sdk_key)
     else:
         pytest.fail(f"{case_id}: unmapped corpus outcome {outcome!r}")

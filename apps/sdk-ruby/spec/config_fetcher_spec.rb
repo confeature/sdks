@@ -203,7 +203,7 @@ RSpec.describe Confeature::Internal::ConfigFetcher do
             headers: { "Location" => "https://cdn.example.test/configuration-files/#{key}/config_v6.json" }
           )
         end,
-        "HTTP 302"
+        "too_many_redirects"
       ]
     }
 

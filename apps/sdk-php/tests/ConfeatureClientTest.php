@@ -221,6 +221,35 @@ final class ConfeatureClientTest extends TestCase
         }
     }
 
+    /**
+     * A refresh that fails reports the failure, and flags keep the value of
+     * the last config that was fetched.
+     */
+    public function testFailedFetchKeepsTheCachedConfig(): void
+    {
+        $body = ['f' => ['feature.dark' => ['t' => 0, 'v' => ['b' => true]]]];
+        $mock = new MockHandler([
+            new Response(200, ['ETag' => '"v1"'], (string) json_encode($body)),
+            new Response(500, [], 'boom'),
+        ]);
+        $client = ConfeatureClient::create(WorkspaceRoot::SAMPLE_SDK_KEY, [
+            'pollingMode' => PollingMode::manualPoll(),
+            'cache' => null,
+            'logger' => new NullLogger(),
+            'httpClient' => new GuzzleClient(['handler' => HandlerStack::create($mock)]),
+        ]);
+
+        try {
+            self::assertFalse($client->getValue('feature.dark', false), 'the flag is true before any fetch');
+            self::assertTrue($client->forceRefresh());
+            self::assertFalse($client->forceRefresh(), 'the second refresh must fail');
+            self::assertSame(0, $mock->count(), 'both responses were served');
+            self::assertTrue($client->getValue('feature.dark', false), 'the flag lost its cached value');
+        } finally {
+            $client->close();
+        }
+    }
+
     public function testCacheRoundTripSeedsFromCache(): void
     {
         $body = ['f' => ['feature.dark' => ['t' => 0, 'v' => ['b' => true]]]];

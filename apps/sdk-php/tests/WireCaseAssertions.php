@@ -30,7 +30,7 @@ trait WireCaseAssertions
      *
      * @var list<string>
      */
-    private static array $knownGivenFields = ['previousEtag', 'baseUrl', 'sdkKey'];
+    private static array $knownGivenFields = ['previousEtag', 'baseUrl', 'sdkKey', 'originScheme'];
 
     /** @var list<string> */
     private static array $knownExpectedFields = [
@@ -41,6 +41,8 @@ trait WireCaseAssertions
         'resultingEtag',
         'hasConfig',
         'errorClass',
+        'downgradeTargetRequests',
+        'failureReason',
     ];
 
     /**
@@ -195,6 +197,54 @@ trait WireCaseAssertions
     }
 
     /**
+     * The redirect side of a case: the origin was served on the scheme the
+     * case asks for, its redirect was sent, and the http target received
+     * exactly the allowed number of requests.
+     *
+     * @param array<string, mixed> $case
+     * @param int|null $downgradeRequests the count taken at the http target,
+     *                                    or null when no redirect was sent
+     */
+    private static function assertWireRedirect(array $case, string $originScheme, ?int $downgradeRequests): void
+    {
+        $id = (string) $case['id'];
+        $wantScheme = $case['given']['originScheme'] ?? $originScheme;
+        self::assertSame($wantScheme, $originScheme, "{$id}: scheme the origin was served on");
+        $allowed = $case['expected']['downgradeTargetRequests'] ?? null;
+        if (!isset($case['server']['redirect']) && $allowed === null) {
+            return;
+        }
+        self::assertNotNull($downgradeRequests, "{$id}: the redirect was not sent to the SDK");
+        if ($allowed !== null) {
+            self::assertSame($allowed, $downgradeRequests, sprintf(
+                '%s: requests to the http downgrade target: expected %d, got %d',
+                $id,
+                $allowed,
+                $downgradeRequests,
+            ));
+        }
+    }
+
+    /**
+     * The fixed reason a failed fetch reports, which carries neither the key
+     * nor a URL.
+     *
+     * @param array<string, mixed> $case
+     */
+    private static function assertWireFailureReason(array $case, FetchResult $result, string $sdkKey): void
+    {
+        $want = $case['expected']['failureReason'] ?? null;
+        if ($want === null) {
+            return;
+        }
+        $id = (string) $case['id'];
+        $reason = (string) $result->error;
+        self::assertSame($want, strtolower($reason), "{$id}: failure reason");
+        self::assertStringNotContainsString($sdkKey, $reason, "{$id}: the reason carries the SDK key");
+        self::assertStringNotContainsString('://', $reason, "{$id}: the reason carries a URL");
+    }
+
+    /**
      * The outcome side of a case: PHP's `FetchResult` against the corpus's
      * `{fetched, notModified, failed}` x `errorClass` vocabulary.
      *
@@ -245,7 +295,7 @@ trait WireCaseAssertions
                 FetchResult::STATUS_FAILED,
                 $result->status,
                 sprintf(
-                    "Expected 'failed', got status=%s body=%s",
+                    "{$case['id']}: Expected 'failed', got status=%s body=%s",
                     var_export($result->status, true),
                     var_export($result->body, true),
                 ),
@@ -325,6 +375,7 @@ trait WireCaseAssertions
         $transport = [
             ConfigFetcher::REASON_CONNECT_FAILED,
             ConfigFetcher::REASON_TOO_MANY_REDIRECTS,
+            ConfigFetcher::REASON_INSECURE_REDIRECT,
             ConfigFetcher::REASON_REQUEST_FAILED,
             ConfigFetcher::REASON_BODY_READ_FAILED,
         ];

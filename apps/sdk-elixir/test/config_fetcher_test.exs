@@ -279,6 +279,16 @@ defmodule Confeature.Internal.ConfigFetcherTest do
       end
     end
 
+    test "refuses a downgrade whatever the HTTP client is" do
+      fetcher = build_fetcher()
+      headers = [{"Location", "http://example.invalid/config_v6.json"}]
+      Process.put(:fake_http_response, {:ok, %{status_code: 302, headers: headers, body: ""}})
+
+      assert ConfigFetcher.fetch(fetcher, nil).error == "INSECURE_REDIRECT"
+      assert_received {:fake_http_call, "https://example.invalid/" <> _, _}
+      refute_received {:fake_http_call, _, _}
+    end
+
     test "sends If-None-Match when an etag is supplied" do
       fetcher = build_fetcher()
       _ = ConfigFetcher.fetch(fetcher, "prev-etag")
@@ -363,8 +373,9 @@ defmodule Confeature.Internal.ConfigFetcherTest do
         |> Plug.Conn.resp(302, "")
       end)
 
-      result = assert_key_free(capture_fetch(base, 1.0))
-      assert result.error == "HTTP 302"
+      # Eleven requests share this limit.
+      result = assert_key_free(capture_fetch(base, 10.0))
+      assert result.error == "TOO_MANY_REDIRECTS"
     end
 
     for base <- ["http://[::1", "http://x:abc", "http://exa mple.invalid", "not a url"] do

@@ -9,32 +9,12 @@
       "ticket": "#999",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
-    "sdk-dotnet": {
-      "ticket": "#1001",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
-    "sdk-elixir": {
-      "ticket": "#1001",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
     "sdk-java": {
       "ticket": "#996",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
     "sdk-kotlin-mp": {
       "ticket": "#996",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
-    "sdk-php": {
-      "ticket": "#1001",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
-    "sdk-python": {
-      "ticket": "#1001",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
-    "sdk-ruby": {
-      "ticket": "#1001",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
     "sdk-unreal": {

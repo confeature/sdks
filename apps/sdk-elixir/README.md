@@ -43,6 +43,20 @@ change, `confeature-sdk-1-<32 chars>-<32 chars>`, are still accepted.
 shapes; a key matching neither logs an `INVALID_SDK_KEY` warning (with the key
 redacted) and the client keeps running.
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log, the `add_on_error` hook and the
+`{:error, reason}` of `Confeature.Client.force_refresh/1` give the reason,
+`"INSECURE_REDIRECT"`.
+
+An `https` redirect can lead to another host. That host receives the request
+URL, which holds your SDK key. The SDK sends no `Referer` header.
+
+If you set `base_url` to an `http` address, the key already travels in clear
+text, and redirects to `http` are followed.
+
 ## Supervised under your app
 
 ```elixir

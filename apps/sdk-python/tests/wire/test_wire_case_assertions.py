@@ -43,6 +43,7 @@ def _case(expected: dict[str, Any], given: dict[str, Any] | None = None) -> dict
         ("TimeoutException", "timeout"),
         ("RemoteProtocolError", "fetchFailed"),
         ("ConnectError", "fetchFailed"),
+        ("INSECURE_REDIRECT", "fetchFailed"),
     ],
 )
 def test_known_errors_map_to_their_class(error: str, klass: str) -> None:
@@ -157,6 +158,27 @@ def test_a_key_that_needs_escaping_must_have_its_path_pinned() -> None:
     )
     with pytest.raises(AssertionError, match=r"must pin expected\.requestPath"):
         assert_wire_case(_case(_FAILED), _HTTP_500, request, key, _VERSION)
+
+
+_REFUSED = {**_FAILED, "downgradeTargetRequests": 0, "failureReason": "insecure_redirect"}
+_INSECURE = FetchResult(status="failed", error="INSECURE_REDIRECT")
+
+
+@pytest.mark.parametrize(
+    ("given", "count", "result", "message"),
+    [
+        ({}, 1, _INSECURE, "synthetic: requests to the http downgrade target: expected 0, got 1"),
+        ({}, None, _INSECURE, "the redirect was not sent"),
+        ({"originScheme": "http"}, 0, _INSECURE, "origin served on 'https'"),
+        ({}, 0, _HTTP_500, "failure reason 'HTTP 500'"),
+    ],
+)
+def test_a_refusal_the_suite_did_not_see_fails(
+    given: dict[str, Any], count: int | None, result: FetchResult, message: str
+) -> None:
+    request = CapturedRequest(_REQUEST.url, None, downgrade_target_requests=count)
+    with pytest.raises(AssertionError, match=message):
+        assert_wire_case(_case(_REFUSED, given), result, request, _KEY, _VERSION)
 
 
 def test_the_malformed_key_case_is_judged_by_the_corpus_literal() -> None:

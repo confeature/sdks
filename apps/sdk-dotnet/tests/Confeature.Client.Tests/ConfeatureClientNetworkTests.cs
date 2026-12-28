@@ -90,6 +90,35 @@ public class ConfeatureClientNetworkTests
     }
 
     [Fact]
+    public async Task A_failed_fetch_keeps_the_cached_config()
+    {
+        var requests = 0;
+        var mockHttp = new MockHttpMessageHandler();
+        mockHttp.When("*").Respond(_ => ++requests > 1
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            : new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"f\":{\"feature.dark-mode\":{\"t\":0,\"v\":{\"b\":true}}}}"),
+            });
+        using var http = new HttpClient(mockHttp);
+        using var client = new ConfeatureClient(TestSdkKey, o =>
+        {
+            o.HttpClient = http;
+            o.BaseUrl = TestBaseUrl;
+            o.PollingMode = PollingMode.ManualPoll();
+            o.CacheDirectory = ":memory:";
+        });
+
+        client.GetValue("feature.dark-mode", defaultValue: false).Should().BeFalse(because: "nothing is fetched yet");
+        (await client.ForceRefreshAsync(System.Threading.CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await client.ForceRefreshAsync(System.Threading.CancellationToken.None)).IsSuccess.Should().BeFalse();
+
+        requests.Should().Be(2);
+        client.GetValue("feature.dark-mode", defaultValue: false).Should().BeTrue(
+            because: "a failed fetch keeps the last config");
+    }
+
+    [Fact]
     public void Constructor_restores_persisted_cache_entry_so_GetValue_sees_it_without_a_fetch()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "confeature-tests-" + Guid.NewGuid().ToString("N"));

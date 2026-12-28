@@ -91,6 +91,16 @@ client = ConfeatureClient(sdk_key="...", polling_mode=ManualPoll())
 client.force_refresh()
 ```
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log, the `add_on_error` hook and the
+`error` of `force_refresh()` give the reason, `INSECURE_REDIRECT`.
+
+If you set `base_url` to an `http` address, the key already travels in clear
+text, and redirects to `http` are followed.
+
 ## Flag overrides
 
 Use `FlagOverrides(MapOverrideDataSource({...}), OverrideBehaviour.LOCAL_ONLY)`
