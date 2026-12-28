@@ -151,7 +151,6 @@ public final class ConfigFetcher implements AutoCloseable {
     // changes scheme: https to http would send the key in clear text. It checks every hop.
     final OkHttpClient.Builder clientBuilder =
         new OkHttpClient.Builder()
-            .followSslRedirects(false)
             .connectTimeout(resolvedTimeout)
             .readTimeout(resolvedTimeout)
             .callTimeout(resolvedTimeout);

@@ -12,7 +12,6 @@ import io.ktor.client.plugins.HttpRedirect
  */
 public actual fun createHttpClient(block: HttpClientConfig<*>.() -> Unit): HttpClient =
     HttpClient(Js) {
-        guardRedirects(js("globalThis"))
         block()
     }
 

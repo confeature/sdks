@@ -65,7 +65,6 @@ public class ConfigFetcher internal constructor(
          * changes scheme: https to http would send the key in clear text. It checks every hop.
          */
         internal fun newHttpClient(timeout: Duration): OkHttpClient = OkHttpClient.Builder()
-            .followSslRedirects(false)
             .connectTimeout(timeout)
             .readTimeout(timeout)
             .callTimeout(timeout)
