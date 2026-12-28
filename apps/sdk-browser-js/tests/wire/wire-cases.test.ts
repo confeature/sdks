@@ -25,7 +25,7 @@
  *  - redirects (#834): this suite runs with no `isSecureContext`, so the
  *    fetcher takes its server-runtime hop loop, which the mock transport
  *    exercises. The browser branches are unit-tested in sdk-shared
- *    (`tests/unit/redirect.test.ts`); the secure-context block is a platform
+ *    (`tests/unit/redirect.test.ts`); the block on an https page is a platform
  *    behaviour, observed in a real browser (#995).
  */
 

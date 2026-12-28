@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.konan.target.HostManager
@@ -190,6 +191,14 @@ kotlin {
     }
 }
 
+// The log names every test that ran, on the JVM, Node and the browser, and states what failed.
+tasks.withType<AbstractTestTask>().configureEach {
+    testLogging {
+        events("passed", "skipped", "failed")
+        exceptionFormat = TestExceptionFormat.FULL
+    }
+}
+
 // --- Android library config (only when the AGP is applied) ---
 if (enableAndroidPlugin) {
     extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
@@ -284,6 +293,7 @@ detekt {
             "src/iosMain/kotlin",
             "src/commonTest/kotlin",
             "src/jvmTest/kotlin",
+            "src/jsTest/kotlin",
         ),
     )
 }

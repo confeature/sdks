@@ -4,12 +4,17 @@ package io.confeature.kmp
 import io.confeature.kmp.internal.ConfigFetcher
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.headers
+import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.cancel
@@ -19,6 +24,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
@@ -28,6 +35,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.stream.Stream
+import kotlin.test.assertNotNull
 
 /**
  * Wire-protocol fixture suite — sdk-kotlin-mp (JVM target) consumer.
@@ -63,14 +71,18 @@ import java.util.stream.Stream
  *   body is not a JSON-shape error).
  * - any other value — fail loudly via [error]; never fall through to `respond`.
  *
+ * `server.redirect`: the first request gets the redirect and the http target is counted, below
+ * Ktor's own redirect plugin, so the production rule is what follows or refuses it.
+ *
  * Target scope: JVM only. The KMP iOS / JS test targets sit out of scope for spec 112 per
  * research §R-003 — the wire layer is exercised on the JVM authoritative slot, and the iOS / JS
  * platform-engine implementations rely on the same Ktor abstraction so their contract surface is
- * indirectly covered.
+ * indirectly covered. Who follows a redirect on JS differs, so `RedirectTest` (jsTest) covers it.
  *
- * Request paths are asserted ON THE WIRE (#803): each case's request is also sent through the
- * production CIO client to a raw TCP listener ([RawHttpListener]) and the request line's path is
- * compared byte for byte — Ktor's [MockEngine] only ever sees the parsed URL.
+ * Request paths are asserted ON THE WIRE (#803): each case's request, except a redirect case's, is
+ * also sent through the production CIO client to a raw TCP listener ([RawHttpListener]) and the
+ * request line's path is compared byte for byte — Ktor's [MockEngine] only ever sees the parsed
+ * URL. A redirect case's path is the mock's.
  *
  * Constitution invariant (Principle II NON-NEGOTIABLE): every corpus case MUST pass (17 as of
  * #803, incl. the `timeout` + `network-reset` behaviour cases and the three `requestPath`
@@ -85,72 +97,48 @@ class WireCasesTest {
     @MethodSource("wireCases")
     fun wireCase(id: String, wireCase: JsonObject) = runBlocking {
         val given = wireCase["given"] as JsonObject
-        val server = wireCase["server"] as JsonObject
-
-        val behavior = WireCaseAssertions.field(server, "behavior") ?: BEHAVIOR_RESPOND
         val sdkKey = WireCaseAssertions.field(given, "sdkKey") ?: WireCaseAssertions.DEFAULT_SDK_KEY
-
-        val capturedIfNoneMatch = CopyOnWriteArrayList<String?>()
-        val capturedUrls = CopyOnWriteArrayList<Url>()
-        val capturedRequestCount = java.util.concurrent.atomic.AtomicInteger(0)
-        val fetcher = newFetcher(
-            given,
-            server,
-            behavior,
-            capturedRequestCount,
-            capturedIfNoneMatch,
-            capturedUrls,
-        )
-
+        val transport = CaseTransport(wireCase["server"] as JsonObject)
+        val fetcher = newFetcher(given, transport)
         try {
-            val previousEtag = readPreviousEtag(given)
-            val result = fetcher.fetch(previousEtag)
+            val result = fetcher.fetch(readPreviousEtag(given))
 
-            assertEquals(1, capturedRequestCount.get(), "fetcher MUST issue exactly one HTTP request")
-            val url = capturedUrls.single()
-            val wirePath = wireRequestTarget(given).substringBefore('?')
-            // The mock must never see a different path than the socket.
-            assertEquals(wirePath, url.encodedPath, "case=$id mock path vs wire path")
-            WireCaseAssertions.assertWireCase(
-                id,
-                wireCase,
-                sdkKey,
-                WireCaseAssertions.SentRequest(wirePath, url.toString(), capturedIfNoneMatch.firstOrNull()),
-                result,
+            val first = assertNotNull(transport.requests.firstOrNull(), "case=$id: no HTTP request was sent")
+            val path = if (transport.redirect == null) {
+                assertEquals(1, transport.requests.size, "fetcher MUST issue exactly one HTTP request")
+                val wirePath = wireRequestTarget(given).substringBefore('?')
+                // The mock must never see a different path than the socket.
+                assertEquals(wirePath, first.url.encodedPath, "case=$id mock path vs wire path")
+                wirePath
+            } else {
+                first.url.encodedPath
+            }
+            val sent = WireCaseAssertions.SentRequest(
+                path = path,
+                url = first.url.toString(),
+                ifNoneMatch = first.headers[HttpHeaders.IfNoneMatch],
+                redirect = transport.sentRedirect(),
             )
+            WireCaseAssertions.assertWireCase(id, wireCase, sdkKey, sent, result)
         } finally {
             fetcher.close()
         }
     }
 
-    @Suppress("LongParameterList")
-    private fun newFetcher(
-        given: JsonObject,
-        server: JsonObject,
-        behavior: String,
-        requestCount: java.util.concurrent.atomic.AtomicInteger,
-        ifNoneMatch: CopyOnWriteArrayList<String?>,
-        urls: CopyOnWriteArrayList<Url>,
-    ): ConfigFetcher = ConfigFetcher(
-        baseUrl = WireCaseAssertions.field(given, "baseUrl") ?: MOCK_BASE_URL,
+    private fun newFetcher(given: JsonObject, transport: CaseTransport): ConfigFetcher = ConfigFetcher(
+        baseUrl = WireCaseAssertions.field(given, "baseUrl")
+            ?: ((WireCaseAssertions.field(given, "originScheme") ?: "https") + MOCK_AUTHORITY),
         sdkKey = WireCaseAssertions.field(given, "sdkKey") ?: WireCaseAssertions.DEFAULT_SDK_KEY,
         timeoutMillis = 5_000L,
         logger = CapturingLogger(),
         httpClientFactory = {
-            HttpClient(
-                MockEngine { request ->
-                    requestCount.incrementAndGet()
-                    ifNoneMatch.add(request.headers[HttpHeaders.IfNoneMatch])
-                    urls.add(request.url)
-                    respondFromCase(server, behavior)
-                },
-            ) {
+            HttpClient(MockEngine { request -> transport.answer(this, request) }) {
                 // The behaviour=timeout case needs Ktor's timeout plugin to abort the
                 // in-flight request once the mock handler delays past a SHORT per-case
                 // deadline (every other behaviour keeps the engine's default budget).
                 // Mirrors the sdk-go reference dropping the client Timeout to 100ms.
                 install(HttpTimeout) {
-                    requestTimeoutMillis = if (behavior == BEHAVIOR_TIMEOUT) {
+                    requestTimeoutMillis = if (transport.behavior == BEHAVIOR_TIMEOUT) {
                         TIMEOUT_BEHAVIOR_REQUEST_MS
                     } else {
                         DEFAULT_REQUEST_TIMEOUT_MS
@@ -159,6 +147,43 @@ class WireCasesTest {
             }
         },
     )
+
+    /**
+     * The mock transport of one case: it records every request, sends the case's redirect to the
+     * first one, and gives the case's answer to every other. The http target of a redirect gives
+     * that valid answer too, so a fetcher that follows a downgrade succeeds and fails the case.
+     */
+    private inner class CaseTransport(private val server: JsonObject) {
+        val behavior: String = WireCaseAssertions.field(server, "behavior") ?: BEHAVIOR_RESPOND
+        val redirect: JsonObject? = server["redirect"] as? JsonObject
+        val requests = CopyOnWriteArrayList<HttpRequestData>()
+
+        @Volatile
+        private var redirectedFrom: Url? = null
+
+        suspend fun answer(scope: MockRequestHandleScope, request: HttpRequestData): HttpResponseData {
+            requests.add(request)
+            if (redirect == null || redirectedFrom != null) return scope.respondFromCase(server, behavior)
+            check(behavior == BEHAVIOR_RESPOND) { "server.redirect is defined only with behavior respond" }
+            redirectedFrom = request.url
+            val location = redirect.getValue("location").jsonPrimitive.content
+                .replace("{origin}", request.url.host)
+                .replace("{samePath}", request.url.encodedPathAndQuery)
+            return scope.respond(
+                content = "",
+                status = HttpStatusCode.fromValue(redirect.getValue("status").jsonPrimitive.int),
+                headers = headersOf(HttpHeaders.Location, location),
+            )
+        }
+
+        /** What was really sent of the case's redirect; `null` when no request was redirected. */
+        fun sentRedirect(): WireCaseAssertions.SentRedirect? = redirectedFrom?.let { from ->
+            WireCaseAssertions.SentRedirect(
+                originScheme = from.protocol.name,
+                downgradeTargetRequests = requests.drop(1).count { it.url.protocol == URLProtocol.HTTP },
+            )
+        }
+    }
 
     /**
      * Sends the case's request once more through the PRODUCTION Ktor client (the fetcher's default
@@ -200,10 +225,10 @@ class WireCasesTest {
      * sibling fixture under `packages/test-fixtures-sdk-parity/fixtures/`; `body` is used verbatim
      * (for malformed-payload cases). Either may be absent — 304 has no body.
      */
-    private suspend fun io.ktor.client.engine.mock.MockRequestHandleScope.respondFromCase(
+    private suspend fun MockRequestHandleScope.respondFromCase(
         server: JsonObject,
         behavior: String,
-    ): io.ktor.client.request.HttpResponseData {
+    ): HttpResponseData {
         val status = HttpStatusCode.fromValue((server["status"] as JsonPrimitive).content.toInt())
         val headersBlock = (server["headers"] as? JsonObject) ?: JsonObject(emptyMap())
         val headers = headers {
@@ -254,8 +279,8 @@ class WireCasesTest {
     }
 
     private companion object {
-        /** Base URL when a case does not pin `given.baseUrl`. */
-        const val MOCK_BASE_URL = "https://mock.confeature.test"
+        /** Follows the case's scheme (https by default) when it does not pin `given.baseUrl`. */
+        const val MOCK_AUTHORITY = "://mock.confeature.test"
 
         /** `server.behavior` discriminator values (#490) — see [respondFromCase]. */
         const val BEHAVIOR_RESPOND = "respond"

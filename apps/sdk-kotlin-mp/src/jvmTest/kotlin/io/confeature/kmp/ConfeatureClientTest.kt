@@ -3,6 +3,7 @@
 
 package io.confeature.kmp
 
+import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -19,11 +20,13 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -213,6 +216,34 @@ class ConfeatureClientTest {
             assertFalse(client.forceRefresh())
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun forceRefresh_thatFails_keepsTheCachedConfig() = runBlocking {
+        val config = """{"p":{"s":"v1"},"f":{"flag":{"t":0,"v":{"b":true},"i":"v","r":[]}},"s":[]}""".toByteArray()
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/") { exchange ->
+            val status = if (requests.incrementAndGet() == 1) 200 else 500
+            exchange.sendResponseHeaders(status, config.size.toLong())
+            exchange.responseBody.use { it.write(config) }
+        }
+        server.start()
+        val client = ConfeatureClient.builder(sdkKey)
+            .pollingMode(PollingMode.manualPoll())
+            .cacheDirectory(":memory:")
+            .baseUrl("http://127.0.0.1:${server.address.port}")
+            .build()
+        try {
+            assertEquals(false, client.getValue("flag", false))
+            assertTrue(client.forceRefresh())
+            assertFalse(client.forceRefresh())
+            assertEquals(2, requests.get())
+            assertEquals(true, client.getValue("flag", false))
+        } finally {
+            client.close()
+            server.stop(0)
         }
     }
 
