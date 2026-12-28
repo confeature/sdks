@@ -66,7 +66,7 @@ pnpm dagger:go        # or dagger:python, dagger:rust, dagger:java, ...
 
 ## Quality gates
 
-Each gate is declared in `tools/repo-gates/verify-declarations.mjs`, and `verify:gate-declarations`
+Each gate is declared in `tools/repo-gates/declared-gates.mjs`, and `verify:gate-declarations`
 checks that every declared gate is wired where this table says, and named in it.
 
 | Where it runs                                                                                                              | Gates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
