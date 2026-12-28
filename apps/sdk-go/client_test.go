@@ -7,7 +7,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +128,47 @@ func TestGetValueWithContext(t *testing.T) {
 	ctx := context.Background()
 	if got := client.GetValueWithContext(ctx, "k", false, nil); got != true {
 		t.Errorf("GetValueWithContext: got %v; want true", got)
+	}
+}
+
+// TestFailedFetchKeepsTheCachedConfig: a refresh that fails reports the
+// failure, and flags keep the value of the last config that was fetched.
+func TestFailedFetchKeepsTheCachedConfig(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) > 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"p":{"s":"v1"},"f":{"k":{"t":0,"v":{"b":true},"i":"v","r":[]}},"s":[]}`))
+	}))
+	defer server.Close()
+	client, err := confeature.NewClient(
+		testSDKKey,
+		confeature.WithManualPoll(),
+		confeature.WithBaseURL(server.URL),
+		confeature.WithCacheDir(":memory:"),
+		confeature.WithLogger(newSilentLogger()),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if client.GetBoolValue("k", false, nil) {
+		t.Fatal("the flag is true before any fetch")
+	}
+	if r := client.ForceRefresh(); !r.Success {
+		t.Fatalf("first ForceRefresh: %+v; want Success=true", r)
+	}
+	if r := client.ForceRefresh(); r.Success {
+		t.Fatalf("second ForceRefresh: %+v; want Success=false", r)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("the server received %d requests; want 2", got)
+	}
+	if !client.GetBoolValue("k", false, nil) {
+		t.Error("the flag lost its cached value after a failed fetch")
 	}
 }
 

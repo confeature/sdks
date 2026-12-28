@@ -69,6 +69,16 @@ client, _ := confeature.NewClient(
 _ = client.ForceRefresh()
 ```
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log and the `OnError` hook give the
+reason, `insecure_redirect`.
+
+In a `js/wasm` build this check does not run, because the JavaScript runtime
+follows redirects itself.
+
 ## Flag overrides
 
 Use `confeature.FlagOverrides` with `MapOverrideDataSource` to bypass

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -487,6 +488,84 @@ func TestFetch_RedirectNeverHandsTheKeyToAnotherHost(t *testing.T) {
 	}
 }
 
+// downgrade is one chain of redirects that leaves https.
+type downgrade struct {
+	name string
+	// httpsHops is how many https redirects come before the http one.
+	httpsHops                int
+	baseScheme, targetScheme string
+}
+
+// TestFetch_RefusesARedirectFromHTTPS: after an https request, a redirect to
+// http is never sent, whichever hop it comes on and however its scheme is
+// written. The failure is one log line with a fixed reason.
+func TestFetch_RefusesARedirectFromHTTPS(t *testing.T) {
+	cases := []downgrade{
+		{"first hop", 0, "https", "http"},
+		{"https then https then http", 1, "https", "http"},
+		{"on the hop that reaches the cap", 9, "https", "http"},
+		{"upper-case target scheme", 0, "https", "HTTP"},
+		{"upper-case base scheme", 0, "HTTPS", "http"},
+	}
+	for _, c := range cases {
+		for _, key := range []string{newShapeSDKKey, testSDKKey} {
+			c, key := c, key
+			t.Run(c.name+"/"+key[:16], func(t *testing.T) { assertDowngradeRefused(t, c, key) })
+		}
+	}
+}
+
+func assertDowngradeRefused(t *testing.T, c downgrade, key string) {
+	t.Helper()
+	var httpRequests, httpsRequests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpRequests.Add(1)
+		_, _ = w.Write([]byte(`{"f":{}}`))
+	}))
+	defer target.Close()
+	targetHost := target.Listener.Addr().String()
+	origin := testutil.StartTLSOrigin(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		location := r.RequestURI
+		if int(httpsRequests.Add(1)) > c.httpsHops {
+			location = c.targetScheme + "://" + targetHost + r.RequestURI
+		}
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusFound)
+	}))
+
+	logger := &noopLogger{}
+	base := c.baseScheme + "://" + origin.Listener.Addr().String()
+	r := configfetcher.New(base, key, "test", 5*time.Second, logger).Fetch(context.Background(), "")
+
+	if r.Status != configfetcher.StatusFailed || r.Error != "insecure_redirect" {
+		t.Errorf("Status = %v, Error = %q; want failed with insecure_redirect", r.Status, r.Error)
+	}
+	if got := httpRequests.Load(); got != 0 {
+		t.Errorf("requests to the http target: expected 0, got %d", got)
+	}
+	if got, want := int(httpsRequests.Load()), c.httpsHops+1; got != want {
+		t.Errorf("requests to the https origin: expected %d, got %d", want, got)
+	}
+	assertOneLineWithReason(t, logger, "insecure_redirect", targetHost)
+	assertKeyFree(t, key, r, logger)
+}
+
+// assertOneLineWithReason checks that the failure was logged once, with its
+// reason and without the redirect's target.
+func assertOneLineWithReason(t *testing.T, logger *noopLogger, reason, targetHost string) {
+	t.Helper()
+	if len(logger.entries) != 1 {
+		t.Fatalf("want one log line; got %+v", logger.entries)
+	}
+	line := logger.entries[0].render()
+	if !strings.Contains(line, reason) {
+		t.Errorf("log line %q does not give the reason", line)
+	}
+	if strings.Contains(line, "://") || strings.Contains(line, targetHost) {
+		t.Errorf("log line %q carries a URL", line)
+	}
+}
+
 // TestFetch_RefusesKeysThatCannotBeOneSegment: no escaper keeps "", "."
 // or ".." inside its segment (they collapse or climb the path), so the
 // fetcher sends NOTHING, logs a redacted INVALID_SDK_KEY and fails.
@@ -527,6 +606,7 @@ var knownReasons = map[string]bool{
 	"context_deadline_exceeded": true,
 	"timeout":                   true,
 	"too_many_redirects":        true,
+	"insecure_redirect":         true,
 	"body_read_failed":          true,
 	"network_error":             true,
 }
