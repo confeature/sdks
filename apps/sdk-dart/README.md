@@ -63,6 +63,20 @@ fetches the latest config every 60 seconds in the background. Each
 and falls back to the supplied default on any failure path. The SDK
 never throws from a public method.
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log, the `onError` hook and
+`RefreshResult.error` give the reason, `INSECURE_REDIRECT`. A fetch follows 10
+redirects at most, then fails with `TOO_MANY_REDIRECTS`.
+
+On the web the reason is `NETWORK_ERROR`, because the browser hides the target
+of a redirect. On an `https` page the browser follows a redirect to `https` and
+blocks one to `http`. On any other page every redirect is refused. This needs
+`package:http` 1.3.0 or later: with an older version, a page that is not
+`https` follows redirects, also to `http`.
+
 ## Polling modes
 
 Mirrors `configcat_client`'s three options 1:1:

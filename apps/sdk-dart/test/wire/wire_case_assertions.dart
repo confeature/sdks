@@ -28,7 +28,12 @@ import '../workspace_root.dart';
 /// Every `given` / `expected` field this consumer reads. A corpus field
 /// outside these sets FAILS the case (#803 FR-003), so a new expectation
 /// can never be skipped silently.
-const Set<String> _knownGiven = {'previousEtag', 'sdkKey', 'baseUrl'};
+const Set<String> _knownGiven = {
+  'previousEtag',
+  'sdkKey',
+  'baseUrl',
+  'originScheme',
+};
 const Set<String> _knownExpected = {
   'outcome',
   'errorClass',
@@ -37,6 +42,8 @@ const Set<String> _knownExpected = {
   'requestHeaderIfNoneMatch',
   'requestUrlPrefix',
   'requestPath',
+  'downgradeTargetRequests',
+  'failureReason',
 };
 
 /// The directory holding `wire-cases.json` and its body fixtures.
@@ -92,10 +99,18 @@ List<String> unreadFields(Map<String, dynamic> c) => [
       ..._expected(c).keys.toSet().difference(_knownExpected),
     ];
 
-/// The request the fetcher sent, as the suite observed it.
+/// The request the fetcher sent (the first one, when it was redirected), as
+/// the suite observed it.
 final class SentRequest {
   /// A request with its [path], full [target] and [ifNoneMatch] header.
-  const SentRequest(this.path, this.target, this.ifNoneMatch);
+  const SentRequest(
+    this.path,
+    this.target,
+    this.ifNoneMatch, {
+    this.originScheme,
+    this.redirectSent = false,
+    this.downgradeTargetRequests,
+  });
 
   /// The path as SENT, still percent-encoded, with any query (the version
   /// carrier, #807) cut off.
@@ -106,6 +121,17 @@ final class SentRequest {
 
   /// The If-None-Match header's value, or `null` when it was not sent.
   final String? ifNoneMatch;
+
+  /// The scheme the origin was served on, or `null` when the suite served it
+  /// on none.
+  final String? originScheme;
+
+  /// Whether the origin really answered with the case's redirect.
+  final bool redirectSent;
+
+  /// How many requests reached the http target of a redirect, or `null` when
+  /// the suite counted none.
+  final int? downgradeTargetRequests;
 }
 
 /// The key a suite configures its fetcher with: the corpus's
@@ -134,7 +160,9 @@ void expectWireCase(
 ) {
   expectOnlyKnownFields(c);
   _expectRequest(c, sdkKey, sent);
+  _expectRedirect(c, sent);
   _expectOutcome(c, result);
+  _expectFailureReason(c, sdkKey, result);
 }
 
 /// Map Dart's stringly-typed `FetchResult.error` onto the corpus's
@@ -142,7 +170,8 @@ void expectWireCase(
 ///
 /// The fetcher emits FIXED reason codes only (#803 FR-002): `MALFORMED_JSON`,
 /// `HTTP <status>`, `INVALID_SDK_KEY`, `INVALID_REQUEST`, `TIMEOUT`,
-/// `NETWORK_ERROR` and `FETCH_EXCEPTION`. HTTP 403 and 404 both map to
+/// `INSECURE_REDIRECT`, `TOO_MANY_REDIRECTS`, `NETWORK_ERROR` and
+/// `FETCH_EXCEPTION`. HTTP 403 and 404 both map to
 /// `invalidSdkKey` (per ConfigCat only 403/404 are invalid-SDK-key statuses;
 /// 401 is a generic retryable failure).
 ///
@@ -160,7 +189,11 @@ String dartErrorToClass(String? error) {
       return 'invalidSdkKey';
     case 'TIMEOUT':
       return 'timeout';
-    case 'NETWORK_ERROR' || 'FETCH_EXCEPTION' || 'INVALID_REQUEST':
+    case 'NETWORK_ERROR' ||
+          'FETCH_EXCEPTION' ||
+          'INVALID_REQUEST' ||
+          'INSECURE_REDIRECT' ||
+          'TOO_MANY_REDIRECTS':
       return 'fetchFailed';
   }
   return error.startsWith('HTTP ') ? 'fetchFailed' : 'unmapped:$error';
@@ -216,6 +249,42 @@ void _expectRequest(Map<String, dynamic> c, String sdkKey, SentRequest sent) {
       expect(sent.ifNoneMatch, equals(wanted));
     }
   }
+}
+
+/// The redirect side: the suite served what the case describes, and the http
+/// target received exactly the allowed number of requests.
+void _expectRedirect(Map<String, dynamic> c, SentRequest sent) {
+  final id = c['id'];
+  final scheme = _given(c)['originScheme'];
+  if (scheme != null && sent.originScheme != scheme) {
+    fail('$id: origin served on ${sent.originScheme}, not $scheme');
+  }
+  if ((c['server'] as Map)['redirect'] != null && !sent.redirectSent) {
+    fail('$id: the origin never sent the redirect');
+  }
+  final allowed = _expected(c)['downgradeTargetRequests'];
+  if (allowed != null && sent.downgradeTargetRequests != allowed) {
+    fail('$id: requests to the http downgrade target: '
+        'expected $allowed, got ${sent.downgradeTargetRequests}');
+  }
+}
+
+/// The fixed failure reason, compared in lower case, and that it carries
+/// neither the key nor a URL.
+void _expectFailureReason(
+  Map<String, dynamic> c,
+  String sdkKey,
+  FetchResult result,
+) {
+  final wanted = _expected(c)['failureReason'];
+  if (wanted == null) return;
+  final reason = result.error ?? '';
+  expect(reason.toLowerCase(), contains(wanted),
+      reason: '${c['id']}: failure reason');
+  expect(reason, isNot(contains(sdkKey)),
+      reason: '${c['id']}: the failure reason carries the SDK key');
+  expect(reason, isNot(contains('://')),
+      reason: '${c['id']}: the failure reason carries a URL');
 }
 
 /// Maps the fetcher's status and reason code onto the corpus's

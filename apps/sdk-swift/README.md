@@ -96,6 +96,18 @@ let options = ConfeatureClientOptions(
 let client = ConfeatureClient(sdkKey: "YOUR_SDK_KEY", options: options)
 ```
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log and `RefreshResult.errorMessage`
+give the reason, `insecure_redirect`.
+
+If you pass your own `urlSession`, that session decides which redirects it
+follows, and your SDK key leaves in clear text if it follows one to `http`. The
+SDK refuses an answer that came over `http`, with the same reason, but it cannot
+see an `http` step in the middle of a chain.
+
 ## Flag overrides
 
 ```swift
