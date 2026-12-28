@@ -16,6 +16,7 @@
     "record:row-findings": "RECORD_ROW_FINDINGS=1 vp test release-workflows verify-workflows"
   },
   "devDependencies": {
+    "saxes": "6.0.0",
     "vitest": "catalog:",
     "yaml": "^2.9.0"
   }

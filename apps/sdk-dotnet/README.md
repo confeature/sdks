@@ -156,7 +156,7 @@ the installed runtime.
 
 ## Documentation & support
 
-- Docs: [confeature.io/docs/sdks/dotnet](https://confeature.io/docs/sdks/dotnet)
+- Docs: [docs.confeature.io/sdks/dotnet/](https://docs.confeature.io/sdks/dotnet/)
 - Issue tracker: <https://github.com/confeature/sdks/issues>
 - Source: [`apps/sdk-dotnet/`](./) in the `confeature/sdks` repository.
 

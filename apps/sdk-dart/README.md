@@ -244,7 +244,7 @@ MUST produce byte-identical outputs for every entry (Constitution
 Principle II NON-NEGOTIABLE).
 
 For the full matrix of what's at parity vs in flight, see the
-[migrate-from-configcat](https://confeature.io/migrate-from-configcat/)
+[migrate-from-configcat](https://docs.confeature.io/migrate-from-configcat/)
 documentation.
 
 ## Development

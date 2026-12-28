@@ -158,6 +158,10 @@ export const DECLARED_GATES = {
     script: "tools/repo-gates/verify-codeowners.mjs",
     homes: [{ file: "package.json", script: "verify" }],
   },
+  "verify:page-links": {
+    script: "tools/repo-gates/verify-page-links.mjs",
+    homes: [{ file: "package.json", script: "verify" }],
+  },
   "verify:default-hosts": {
     // Every SDK's default base URL is the CDN's host, byte for byte, and every
     // *.confeature.io host an SDK ships is a known one (offline, in `verify`).

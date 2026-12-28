@@ -221,7 +221,7 @@ cargo build --release
 
 ## Documentation & support
 
-- Docs: [confeature.io/docs/sdks/rust](https://confeature.io/docs/sdks/rust)
+- Docs: [docs.confeature.io/sdks/rust/](https://docs.confeature.io/sdks/rust/)
 - Issue tracker: <https://github.com/confeature/sdks/issues>
 - Source: [`apps/sdk-rust/`](./) in the `confeature/sdks` repository.
 
