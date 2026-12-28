@@ -380,7 +380,6 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        let refused = ConfigFetcher.leavesHTTPS(from: response.url, to: request.url)
-        completionHandler(refused ? nil : request)
+        completionHandler(request)
     }
 }
