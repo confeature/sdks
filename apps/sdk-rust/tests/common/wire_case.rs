@@ -54,6 +54,19 @@ pub struct WireGiven {
     /// the suite's own default key when absent.
     #[serde(default, rename = "sdkKey")]
     pub sdk_key: Option<String>,
+    /// The scheme the suite must serve the origin on; absent means the case
+    /// does not care.
+    #[serde(default, rename = "originScheme")]
+    pub origin_scheme: Option<String>,
+}
+
+/// A redirect answer. `location` is a template: `{origin}` is the target's
+/// host and port, `{samePath}` the path and query as sent.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRedirect {
+    pub status: u16,
+    pub location: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,6 +86,10 @@ pub struct WireServer {
     pub body_ref: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
+    /// The origin's answer when set; the fields above are then what the
+    /// redirect's target answers.
+    #[serde(default)]
+    pub redirect: Option<WireRedirect>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +112,12 @@ pub struct WireExpected {
     /// byte with the request line (#803 FR-003).
     #[serde(default, rename = "requestPath")]
     pub request_path: Option<String>,
+    /// How many requests may reach the http target of a redirect.
+    #[serde(default, rename = "downgradeTargetRequests")]
+    pub downgrade_target_requests: Option<usize>,
+    /// The fixed reason the failed fetch must report, in lower case.
+    #[serde(default, rename = "failureReason")]
+    pub failure_reason: Option<String>,
 }
 
 /// Three-state semantics for `expected.requestHeaderIfNoneMatch`:
@@ -127,7 +150,7 @@ impl<'de> Deserialize<'de> for IfNoneMatchExpectation {
     }
 }
 
-/// The one request a fetch put on the wire, in the form both suites can
+/// The request a fetch sent to the origin, in the form both suites can
 /// supply.
 #[derive(Debug)]
 pub struct SentRequest<'a> {
@@ -137,6 +160,11 @@ pub struct SentRequest<'a> {
     pub url: &'a str,
     /// The `If-None-Match` value, `None` when the header was not sent.
     pub if_none_match: Option<&'a str>,
+    /// The scheme the origin was served on.
+    pub scheme: &'a str,
+    /// The requests counted at the http target of a redirect, or `None` when
+    /// the suite served no such target.
+    pub downgrade_target_requests: Option<usize>,
 }
 
 fn fixtures_dir() -> PathBuf {
@@ -232,6 +260,7 @@ pub fn load_pending_cases() -> std::collections::BTreeMap<String, String> {
 /// reason is NOT one.
 const TRANSPORT_FAILURES: &[&str] = &[
     "redirect_error",
+    "insecure_redirect",
     "connect_error",
     "body_read_failed",
     "builder_error",
@@ -285,7 +314,51 @@ pub fn request_path_for(case: &WireCase, sdk_key: &str) -> String {
 /// returned — by the corpus's expectations.
 pub fn assert_wire_case(case: &WireCase, sdk_key: &str, sent: &SentRequest, result: &FetchResult) {
     assert_request(case, sdk_key, sent);
+    assert_redirect(case, sent);
     assert_outcome(case, result);
+    assert_failure_reason(case, sdk_key, result);
+}
+
+/// The redirect side: the suite served the origin the case describes, and the
+/// http target received exactly the allowed number of requests.
+fn assert_redirect(case: &WireCase, sent: &SentRequest) {
+    if let Some(scheme) = &case.given.origin_scheme {
+        assert_eq!(
+            sent.scheme, scheme,
+            "case {:?}: the origin was served on the wrong scheme",
+            case.id
+        );
+    }
+    let Some(expected) = case.expected.downgrade_target_requests else {
+        return;
+    };
+    let got = sent
+        .downgrade_target_requests
+        .unwrap_or_else(|| panic!("{}: this suite served no http downgrade target", case.id));
+    assert!(
+        got == expected,
+        "{}: requests to the http downgrade target: expected {expected}, got {got}",
+        case.id
+    );
+}
+
+/// `expected.failureReason`: the fixed reason and nothing else, so neither
+/// the key nor a URL can be in it.
+fn assert_failure_reason(case: &WireCase, sdk_key: &str, result: &FetchResult) {
+    let Some(expected) = &case.expected.failure_reason else {
+        return;
+    };
+    let reason = result.error.as_deref().unwrap_or_default();
+    assert!(
+        !reason.contains(sdk_key) && !reason.contains("://"),
+        "{}: the failure reason carries the SDK key or a URL",
+        case.id
+    );
+    assert!(
+        reason.eq_ignore_ascii_case(expected),
+        "{}: failure reason {reason:?}, expected {expected:?}",
+        case.id
+    );
 }
 
 /// `expected.requestUrlPrefix` (custom-base-url, #336): a fetcher

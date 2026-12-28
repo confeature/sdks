@@ -97,6 +97,8 @@ impl ClientBuilder {
     /// itself disables `Referer`, so a redirect never hands that URL to
     /// the next host; an injected client keeps its own settings — build it
     /// with `reqwest::ClientBuilder::referer(false)` for the same guarantee.
+    /// The SDK's client also refuses a redirect from https to http; an
+    /// injected client follows its own redirect policy.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = Some(client);
         self

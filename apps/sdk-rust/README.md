@@ -96,6 +96,16 @@ let client = Client::builder("configcat-sdk-1/...")
 client.force_refresh().await?;
 ```
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log gives the reason,
+`insecure_redirect`.
+
+A client you pass with `http_client` follows its own redirect policy, so this
+check does not cover it.
+
 ## Local overrides
 
 ```rust

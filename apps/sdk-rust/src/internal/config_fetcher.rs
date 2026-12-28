@@ -20,9 +20,12 @@
 
 use crate::internal::sdk_key::{is_valid_confeature_key_format, redact_sdk_key};
 use crate::logger::Logger;
+use reqwest::redirect;
 use serde_json::Value;
+use std::error::Error as StdError;
 use std::sync::Arc;
 use std::time::Duration;
+use thiserror::Error;
 
 /// Production CDN base URL.
 pub const DEFAULT_BASE_URL: &str = "https://cdn.confeature.io";
@@ -85,6 +88,39 @@ impl FetchResult {
     }
 }
 
+/// Stops a redirect that leaves https.
+#[derive(Debug, Error)]
+#[error("insecure redirect")]
+struct InsecureRedirect;
+
+/// Settings of the HTTP client the SDK builds for itself.
+///
+/// SECURITY: the config URL carries the SDK key. `referer(false)` keeps that
+/// URL out of the `Referer` a redirect would send to the next host, and
+/// [`redirect_policy`] keeps it off plain http.
+pub fn default_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .referer(false)
+        .redirect(redirect_policy())
+}
+
+/// reqwest's default redirect policy, plus the refusal of a downgrade: after
+/// an https request only an https target is followed. The rule is checked on
+/// each hop, and URL parsing has already put both schemes in lower case.
+fn redirect_policy() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        let from_https = attempt
+            .previous()
+            .last()
+            .is_some_and(|url| url.scheme() == "https");
+        if from_https && attempt.url().scheme() != "https" {
+            return attempt.error(InsecureRedirect);
+        }
+        redirect::Policy::default().redirect(attempt)
+    })
+}
+
 /// HTTP fetcher. Owns a `reqwest::Client` configured with the customer's
 /// timeout + TLS settings.
 ///
@@ -105,10 +141,9 @@ impl ConfigFetcher {
     ///
     /// - `base_url` empty → [`DEFAULT_BASE_URL`].
     /// - `timeout` zero  → [`DEFAULT_TIMEOUT`].
-    /// - `http_client` `None` → fresh `reqwest::Client::builder()` with
-    ///   the supplied timeout and `Referer` disabled, so a redirect never
-    ///   forwards the keyed URL to the next host. An injected client keeps
-    ///   its own settings.
+    /// - `http_client` `None` → a fresh client from
+    ///   [`default_client_builder`]. An injected client keeps its own
+    ///   settings.
     pub fn new(
         base_url: Option<String>,
         sdk_key: String,
@@ -124,12 +159,7 @@ impl ConfigFetcher {
         let timeout = timeout.filter(|d| !d.is_zero()).unwrap_or(DEFAULT_TIMEOUT);
         let client = match http_client {
             Some(c) => c,
-            // `referer(false)`: on a redirect reqwest otherwise sends the
-            // previous URL — which carries the SDK key — as `Referer` to
-            // the next host, even a foreign one (#803).
-            None => reqwest::Client::builder()
-                .timeout(timeout)
-                .referer(false)
+            None => default_client_builder(timeout)
                 .build()
                 // Fixed text: a library message never leaves the SDK (FR-002).
                 .map_err(|_| "build http client: builder_error".to_string())?,
@@ -304,6 +334,8 @@ fn escape_path_segment(segment: &str) -> String {
 fn classify_reqwest_error(err: &reqwest::Error) -> &'static str {
     if err.is_timeout() {
         "timeout"
+    } else if is_insecure_redirect(err) {
+        "insecure_redirect"
     } else if err.is_redirect() {
         "redirect_error"
     } else if err.is_connect() {
@@ -318,6 +350,13 @@ fn classify_reqwest_error(err: &reqwest::Error) -> &'static str {
     } else {
         "fetch_failed"
     }
+}
+
+/// Whether [`InsecureRedirect`] is what stopped the request. It is found by
+/// type, never by a library message.
+fn is_insecure_redirect(err: &reqwest::Error) -> bool {
+    std::iter::successors(err.source(), |&cause| cause.source())
+        .any(|cause| cause.is::<InsecureRedirect>())
 }
 
 #[cfg(test)]

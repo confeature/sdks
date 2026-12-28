@@ -172,6 +172,9 @@ async fn run_live_case(harness: Harness, case: WireCase, hold: Option<Duration>)
         path: last.url.split('?').next().unwrap_or(&last.url),
         url: &last.url,
         if_none_match: last.if_none_match.as_deref(),
+        scheme: harness.base.split("://").next().unwrap_or(""),
+        // The harness seeds no redirect case, so no http target is served.
+        downgrade_target_requests: None,
     };
     assert_wire_case(&case, &sdk_key, &sent, &result);
 }

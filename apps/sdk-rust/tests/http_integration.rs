@@ -125,6 +125,50 @@ async fn force_refresh_304_keeps_existing_state() {
     client.close();
 }
 
+/// A refresh that fails reports the failure, and flags keep the value of the
+/// last config that was fetched.
+#[tokio::test(flavor = "current_thread")]
+async fn failed_fetch_keeps_the_cached_config() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(config_body()))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = Client::builder(TEST_SDK_KEY)
+        .polling_mode(PollingMode::ManualPoll)
+        .base_url(server.uri())
+        .cache_directory(std::path::PathBuf::from(":memory:"))
+        .logger(Arc::new(LogFacadeLogger::new(LogLevel::Off)))
+        .build()
+        .expect("client build");
+
+    assert!(
+        !client.get_value("feature.on", false, None).await,
+        "no config was fetched yet"
+    );
+    client.force_refresh().await.expect("first refresh ok");
+    assert!(client.get_value("feature.on", false, None).await);
+
+    client
+        .force_refresh()
+        .await
+        .expect_err("the second refresh must fail");
+    assert!(
+        client.get_value("feature.on", false, None).await,
+        "the flag lost its cached value after a failed fetch"
+    );
+
+    client.close();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn force_refresh_500_returns_fetch_failed() {
     let server = MockServer::start().await;
