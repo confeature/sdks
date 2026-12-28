@@ -130,7 +130,7 @@ const char* redirectProtocolsFor(std::string_view url) {
       https = https && lower == kHttps[i];
     }
     if (https) {
-      return "https";
+      return "http,https";
     }
   }
   return "http,https";
