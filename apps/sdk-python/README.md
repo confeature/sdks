@@ -139,7 +139,7 @@ field names all mirror `configcat-client`. The corpus parity tier
 
 ## Documentation & support
 
-- Docs: [confeature.io/docs/sdk/python](https://confeature.io/docs/sdk/python)
+- Docs: [docs.confeature.io/sdks/python/](https://docs.confeature.io/sdks/python/)
 - Issue tracker: <https://github.com/confeature/sdks/issues>
 - Source: [`apps/sdk-python/`](./) in the `confeature/sdks` repository.
 

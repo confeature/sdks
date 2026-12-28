@@ -7,6 +7,9 @@ This repository's own gates (`pnpm run verify` runs them all) and their tests.
   jobs, pinned env, the frozen action surface, expression references, …).
 - `verify-declarations.mjs` checks that every gate is wired where
   `CONTRIBUTING.md`'s table says.
+- `verify-page-links.mjs` checks page URLs in tracked Markdown against the live
+  landing and documentation sitemaps. Use a trailing slash on documentation
+  links. If a sitemap is unavailable, restore access and rerun `pnpm run verify:page-links`.
 - `verify-default-hosts.mjs` holds every SDK's default base URL to
   `EXPECTED_DEFAULT` (one `DEFAULT_SITES` row per place a default is written,
   and no default constant outside them), and every `confeature.io` host under

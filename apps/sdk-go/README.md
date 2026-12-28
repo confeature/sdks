@@ -135,7 +135,7 @@ pnpm run go:ready
 
 ## Documentation & support
 
-- Docs: [confeature.io/docs/sdks/go](https://confeature.io/docs/sdks/go)
+- Docs: [docs.confeature.io/sdks/go/](https://docs.confeature.io/sdks/go/)
 - Issue tracker: <https://github.com/confeature/sdks/issues>
 - Source: [`apps/sdk-go/`](./) in the `confeature/sdks` repository.
 
