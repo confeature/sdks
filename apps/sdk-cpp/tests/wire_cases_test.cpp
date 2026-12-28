@@ -21,43 +21,34 @@
 // the fetcher is sdk-cpp's wire layer. Driving the public client
 // would add poll-service indirection that the corpus does not assert.
 //
-// Mock pattern: matches the existing `MockServer` test double from
-// `config_fetcher_test.cpp` (loopback TCP socket serving canned
-// responses). Catch2 v3 `TEST_CASE` + per-case `DYNAMIC_SECTION` gives
-// each fixture entry its own named section in the test output.
+// Mock pattern: `MockServer` (mock_server.h), a loopback TCP socket serving
+// canned responses over http or https. Catch2 v3 `TEST_CASE` + per-case
+// `DYNAMIC_SECTION` gives each fixture entry its own named section in the
+// test output.
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#include <algorithm>
-#include <atomic>
 #include <catch2/catch_test_macros.hpp>
-#include <cerrno>
 #include <chrono>
-#include <condition_variable>
-#include <cstdint>
-#include <cstring>
+#include <cstddef>
 #include <fstream>
-#include <iostream>
-#include <memory>
-#include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
 #include <string>
-#include <thread>
-#include <vector>
 
 #include "internal/config_fetcher.h"
+#include "mock_server.h"
+#include "tls_identity.h"
 #include "wire_case_assertions.h"
 #include "workspace_root.h"
 
 using confeature::internal::ConfigFetcher;
 using confeature::internal::FetchResult;
-using confeature::internal::FetchStatus;
+using confeature::tests::baseUrlFor;
 using confeature::tests::fixturesPath;
+using confeature::tests::MockServer;
+using confeature::tests::redirectTo;
+using confeature::tests::TlsIdentity;
+using confeature::tests::trustTestIdentity;
 using nlohmann::json;
 namespace wire = confeature::tests::wire;
 using namespace std::chrono_literals;
@@ -86,216 +77,6 @@ std::optional<std::string> headerValue(const std::string& rawRequest, const std:
   }
   const auto from = at + name.size() + 4;
   return rawRequest.substr(from, rawRequest.find("\r\n", from) - from);
-}
-
-// Minimal blocking HTTP/1.1 server tailored to ConfigFetcher's surface.
-// Matches the pattern from `config_fetcher_test.cpp` — kept private to
-// this TU so Catch2 binaries don't share state across translation units.
-class MockServer {
- public:
-  MockServer() {
-    sock_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    REQUIRE(sock_ >= 0);
-    int yes = 1;
-    REQUIRE(::setsockopt(sock_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) == 0);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    REQUIRE(::bind(sock_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-    socklen_t len = sizeof(addr);
-    REQUIRE(::getsockname(sock_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
-    port_ = ntohs(addr.sin_port);
-    REQUIRE(::listen(sock_, 4) == 0);
-  }
-
-  ~MockServer() {
-    stop();
-    if (sock_ >= 0) {
-      ::close(sock_);
-    }
-  }
-
-  MockServer(const MockServer&) = delete;
-  MockServer& operator=(const MockServer&) = delete;
-
-  void enqueue(std::string response) {
-    std::lock_guard<std::mutex> guard(responsesMutex_);
-    responses_.push_back(std::move(response));
-  }
-
-  // Selects how the mock transport acts on the next accepted connection
-  // (#590), mirroring the corpus `server.behavior` discriminator:
-  //   - Respond          : read the request, send the queued response (default).
-  //   - Timeout          : read the request, then hang — never reply. The
-  //                        fetcher's CURLOPT_TIMEOUT fires →
-  //                        CURLE_OPERATION_TIMEDOUT → "Timeout was reached".
-  //   - CloseMidResponse : read the request, write status + headers
-  //                        promising a Content-Length larger than the
-  //                        bytes actually sent, then slam the socket. The
-  //                        fetcher's libcurl transfer aborts mid-body
-  //                        (CURLE_PARTIAL_FILE / CURLE_RECV_ERROR) BEFORE
-  //                        the JSON parse step → fetchFailed, never
-  //                        parseFailed.
-  enum class Behavior { Respond, Timeout, CloseMidResponse };
-
-  void setBehavior(Behavior behavior) { behavior_ = behavior; }
-
-  void start() {
-    thread_ = std::thread([this]() { run(); });
-  }
-
-  void stop() {
-    if (!thread_.joinable()) {
-      return;
-    }
-    stopping_.store(true);
-    // Wake any Timeout-behaviour handler parked on the release CV so the
-    // worker thread can return from handleOne() and re-check stopping_.
-    {
-      std::lock_guard<std::mutex> guard(releaseMutex_);
-      released_ = true;
-    }
-    releaseCv_.notify_all();
-    // Self-connect to unblock accept().
-    int wake = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (wake >= 0) {
-      sockaddr_in addr{};
-      addr.sin_family = AF_INET;
-      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      addr.sin_port = htons(port_);
-      if (::connect(wake, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-        // Not fatal: a refused wake means the accept loop already exited.
-        std::cerr << "test server: wake connect failed: " << std::strerror(errno) << '\n';
-      }
-      ::close(wake);
-    }
-    thread_.join();
-  }
-
-  std::string lastRequest() const {
-    std::lock_guard<std::mutex> guard(requestsMutex_);
-    if (requests_.empty()) {
-      return {};
-    }
-    return requests_.back();
-  }
-
-  std::size_t requestCount() const {
-    std::lock_guard<std::mutex> guard(requestsMutex_);
-    return requests_.size();
-  }
-
-  std::uint16_t port() const { return port_; }
-
- private:
-  void run() {
-    while (!stopping_.load()) {
-      sockaddr_in clientAddr{};
-      socklen_t len = sizeof(clientAddr);
-      int client = ::accept(sock_, reinterpret_cast<sockaddr*>(&clientAddr), &len);
-      if (client < 0) {
-        if (stopping_.load()) {
-          return;
-        }
-        continue;
-      }
-      if (stopping_.load()) {
-        ::close(client);
-        return;
-      }
-      handleOne(client);
-      ::close(client);
-    }
-  }
-
-  void handleOne(int client) {
-    std::string raw;
-    char buf[4096];
-    while (true) {
-      ssize_t n = ::recv(client, buf, sizeof(buf), 0);
-      if (n <= 0) {
-        break;
-      }
-      raw.append(buf, static_cast<std::size_t>(n));
-      auto pos = raw.find("\r\n\r\n");
-      if (pos != std::string::npos) {
-        break;
-      }
-      if (raw.size() > (1 << 16)) {
-        break;
-      }
-    }
-    {
-      std::lock_guard<std::mutex> guard(requestsMutex_);
-      requests_.push_back(raw);
-    }
-
-    if (behavior_ == Behavior::Timeout) {
-      // Read the request (so request-side invariants still hold), then
-      // hang without replying until stop() releases us. The fetcher's
-      // CURLOPT_TIMEOUT trips first → CURLE_OPERATION_TIMEDOUT.
-      std::unique_lock<std::mutex> lock(releaseMutex_);
-      releaseCv_.wait(lock, [this]() { return released_; });
-      return;
-    }
-
-    if (behavior_ == Behavior::CloseMidResponse) {
-      // Announce a Content-Length far larger than the bytes we send, then
-      // close the socket → the fetcher's transfer aborts mid-body
-      // (CURLE_PARTIAL_FILE / CURLE_RECV_ERROR) BEFORE it ever parses,
-      // so a truncated body classifies as fetchFailed, not parseFailed.
-      const std::string partial =
-          "HTTP/1.1 200 OK\r\n"
-          "Content-Type: application/json\r\n"
-          "Content-Length: 4096\r\n"
-          "\r\n"
-          "{\"p\":{\"s\":\"partial";
-      ::send(client, partial.data(), partial.size(), 0);
-      // Socket is closed by the caller (run()) right after handleOne().
-      return;
-    }
-
-    std::string response;
-    {
-      std::lock_guard<std::mutex> guard(responsesMutex_);
-      if (!responses_.empty()) {
-        response = responses_.front();
-        responses_.erase(responses_.begin());
-      }
-    }
-    if (response.empty()) {
-      response =
-          "HTTP/1.1 500 Internal Server Error\r\n"
-          "Content-Length: 0\r\n"
-          "Connection: close\r\n"
-          "\r\n";
-    }
-    ::send(client, response.data(), response.size(), 0);
-  }
-
-  int sock_{-1};
-  std::uint16_t port_{0};
-  std::thread thread_;
-  std::atomic<bool> stopping_{false};
-  Behavior behavior_{Behavior::Respond};
-
-  mutable std::mutex responsesMutex_;
-  std::vector<std::string> responses_;
-
-  mutable std::mutex requestsMutex_;
-  std::vector<std::string> requests_;
-
-  // Releases a parked Timeout-behaviour handler on stop().
-  std::mutex releaseMutex_;
-  std::condition_variable releaseCv_;
-  bool released_{false};
-};
-
-std::string baseUrlFor(const MockServer& server) {
-  std::ostringstream os;
-  os << "http://127.0.0.1:" << server.port();
-  return os.str();
 }
 
 // Resolves a case's response body — either inlined raw text (`body`)
@@ -359,13 +140,91 @@ std::string buildResponse(const json& server, const std::string& body) {
   return os.str();
 }
 
+// Fills a redirect's Location template: `{origin}` is the host and port of
+// the server on the scheme the target names, `{samePath}` the path as sent.
+std::string redirectLocation(std::string location, const MockServer& origin,
+                             const MockServer& httpTarget, const std::string& path) {
+  const bool downgrade = location.rfind("http://", 0) == 0;
+  const auto fill = [&location](const std::string& field, const std::string& value) {
+    const auto at = location.find(field);
+    REQUIRE(at != std::string::npos);
+    location.replace(at, field.size(), value);
+  };
+  const auto port = downgrade ? httpTarget.port() : origin.port();
+  fill("{origin}", "127.0.0.1:" + std::to_string(port));
+  fill("{samePath}", path);
+  return location;
+}
+
+// The two servers of one case: the origin on the scheme the case asks for,
+// and the http target its redirect may name.
+class CaseServers {
+ public:
+  CaseServers(const json& wireCase, const std::string& sdkKey)
+      : origin_(schemeOf(wireCase) == "https" ? &TlsIdentity::shared() : nullptr),
+        redirected_(wireCase.at("server").contains("redirect")) {
+    const auto& server = wireCase.at("server");
+    const auto answer = buildResponse(server, resolveBody(server));
+    // A valid answer, so a fetcher that follows a downgrade succeeds there.
+    httpTarget_.setFallback(answer);
+    if (redirected_) {
+      const auto& redirect = server.at("redirect");
+      const auto location = redirectLocation(redirect.at("location").get<std::string>(), origin_,
+                                             httpTarget_, wire::requestPathFor(wireCase, sdkKey));
+      targetIsOrigin_ = location.rfind(baseUrlFor(origin_), 0) == 0;
+      origin_.enqueue(redirectTo(location, redirect.at("status").get<int>()));
+    }
+    origin_.setFallback(answer);
+  }
+
+  // Runs `fetcher`'s one fetch while both servers are up.
+  FetchResult serve(ConfigFetcher& fetcher, const std::optional<std::string>& previousEtag) {
+    httpTarget_.start();
+    origin_.start();
+    FetchResult result = fetcher.fetch(previousEtag);
+    origin_.stop();
+    httpTarget_.stop();
+    return result;
+  }
+
+  // What the servers saw. The origin receives exactly one request, and one
+  // more when it is the target of its own redirect.
+  wire::SentRequest sent() const {
+    const auto requests = origin_.requests();
+    REQUIRE(requests.size() == (targetIsOrigin_ ? 2U : 1U));
+    wire::SentRequest sent{wire::pathOf(requestTarget(requests.front())),
+                           headerValue(requests.front(), "If-None-Match"), origin_.scheme()};
+    if (redirected_) {
+      sent.redirect =
+          wire::ServedRedirect{origin_.unservedResponses() == 0, httpTarget_.requestCount()};
+    }
+    return sent;
+  }
+
+  MockServer& origin() { return origin_; }
+
+ private:
+  static std::string schemeOf(const json& wireCase) {
+    const auto scheme = wireCase.at("given").value("originScheme", "http");
+    INFO(wireCase.at("id").get<std::string>() << ": unsupported given.originScheme " << scheme);
+    REQUIRE((scheme == "http" || scheme == "https"));
+    return scheme;
+  }
+
+  MockServer origin_;
+  MockServer httpTarget_;
+  bool redirected_;
+  bool targetIsOrigin_{false};
+};
+
 }  // namespace
 
 TEST_CASE("wire-cases.json — a field this consumer does not read fails the case", "[wire_cases]") {
   // Proves the strict field check fails closed (#803 FR-003).
   const auto expected = json::parse(R"({"outcome":"fetched","requestPath":"/p","bogus":1})");
   REQUIRE(wire::firstUnknownField(expected, wire::kKnownExpectedFields) == std::string("bogus"));
-  const auto given = json::parse(R"({"previousEtag":null,"sdkKey":"k","baseUrl":"b"})");
+  const auto given =
+      json::parse(R"({"previousEtag":null,"sdkKey":"k","baseUrl":"b","originScheme":"https"})");
   REQUIRE_FALSE(wire::firstUnknownField(given, wire::kKnownGivenFields).has_value());
 }
 
@@ -376,6 +235,7 @@ TEST_CASE("wire-cases.json — the error mapping fails closed", "[wire_cases]") 
   REQUIRE(wire::cppErrorToClass("") == "unknown");
   REQUIRE(wire::cppErrorToClass("HTTP 403") == "invalidSdkKey");
   REQUIRE(wire::cppErrorToClass("HTTP 503") == "fetchFailed");
+  REQUIRE(wire::cppErrorToClass("insecure_redirect") == "fetchFailed");
 }
 
 TEST_CASE("wire-cases.json — wire-protocol conformance (sdk-cpp)", "[wire_cases]") {
@@ -387,56 +247,36 @@ TEST_CASE("wire-cases.json — wire-protocol conformance (sdk-cpp)", "[wire_case
   REQUIRE(corpus.is_object());
   REQUIRE(corpus.contains("cases"));
   REQUIRE(corpus["cases"].is_array());
-  // 17 cases: #491 grew 7→12; #590 added the timeout + network-reset
-  // `server.behavior` cases; #803 the three request-path cases.
-  REQUIRE(corpus["cases"].size() == 17);
+  // The whole corpus: a case left out would pass unseen.
+  REQUIRE(corpus["cases"].size() == 19);
 
   for (const auto& wireCase : corpus["cases"]) {
     const auto id = wireCase.at("id").get<std::string>();
     DYNAMIC_SECTION(id) {
       wire::requireKnownFields(wireCase);
-      const auto& server = wireCase.at("server");
+      const auto sdkKey = wire::sdkKeyFor(wireCase, kWireTestSdkKey);
+      CaseServers servers(wireCase, sdkKey);
 
-      // Behaviour adapter (#590): the corpus `server.behavior` discriminator
-      // selects how the mock transport acts. Absent = "respond" (default).
-      // An unrecognised value FAILS the case loudly — never fall through to
-      // respond (mirrors sdk-go's behaviour adapter, commit a804507).
-      std::string behavior = "respond";
-      if (server.contains("behavior") && !server["behavior"].is_null()) {
-        behavior = server["behavior"].get<std::string>();
-      }
-
-      MockServer mock;
-      // The timeout case must outlast the fetcher's request timeout; every
-      // other behaviour serves a canned response. CURLOPT_TIMEOUT is whole
-      // seconds, so 1 s is the smallest deadline that still trips cleanly.
+      // The `server.behavior` adapter. An unrecognised value FAILS the case:
+      // it never falls through to "respond".
+      const auto behavior = wireCase.at("server").value("behavior", "respond");
+      // CURLOPT_TIMEOUT takes whole seconds, so 1 s is the smallest deadline
+      // that ends a fetch the server never answers.
       std::chrono::seconds requestTimeout = 5s;
-      if (behavior == "respond") {
-        mock.setBehavior(MockServer::Behavior::Respond);
-        mock.enqueue(buildResponse(server, resolveBody(server)));
-      } else if (behavior == "timeout") {
-        mock.setBehavior(MockServer::Behavior::Timeout);
+      if (behavior == "timeout") {
+        servers.origin().setBehavior(MockServer::Behavior::Timeout);
         requestTimeout = 1s;
       } else if (behavior == "close-mid-response") {
-        mock.setBehavior(MockServer::Behavior::CloseMidResponse);
-      } else {
+        servers.origin().setBehavior(MockServer::Behavior::CloseMidResponse);
+      } else if (behavior != "respond") {
         FAIL("wire-cases: unsupported server.behavior '" << behavior << "' — no adapter");
       }
-      mock.start();
 
-      const auto sdkKey = wire::sdkKeyFor(wireCase, kWireTestSdkKey);
-      ConfigFetcher fetcher(sdkKey, "0.0.0-wire-test", baseUrlFor(mock), requestTimeout, nullptr);
-      const FetchResult result = fetcher.fetch(wire::previousEtagOf(wireCase));
-
-      mock.stop();
-
-      // Exactly one request per fetch: a retrying fetcher must not pass.
-      REQUIRE(mock.requestCount() == 1);
-      const auto request = mock.lastRequest();
-      wire::assertWireCase(wireCase, sdkKey,
-                           wire::SentRequest{wire::pathOf(requestTarget(request)),
-                                             headerValue(request, "If-None-Match")},
-                           result);
+      INFO("wire case " << id);
+      ConfigFetcher fetcher(sdkKey, "0.0.0-wire-test", baseUrlFor(servers.origin()), requestTimeout,
+                            nullptr, trustTestIdentity);
+      const FetchResult result = servers.serve(fetcher, wire::previousEtagOf(wireCase));
+      wire::assertWireCase(wireCase, sdkKey, servers.sent(), result);
     }
   }
 }

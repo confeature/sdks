@@ -67,7 +67,8 @@ std::optional<std::string> buildConfigUrl(std::string_view baseUrl, std::string_
 
 // The protocols a redirect from `url` may follow (libcurl's
 // CURLOPT_REDIR_PROTOCOLS_STR syntax). The URL carries the SDK key, so an
-// https URL follows https only — never a downgrade to clear-text http.
+// https URL follows https only — never a downgrade to clear-text http. A
+// fetch stopped by that rule fails with `insecure_redirect`.
 const char* redirectProtocolsFor(std::string_view url);
 
 // Restricts the protocols `curl` may follow a redirect to (`protocols` in
@@ -98,6 +99,9 @@ class ConfigFetcher {
   FetchResult fetch(std::optional<std::string> prevEtag);
 
  private:
+  // Lets `curl` follow redirects, within the protocols that `url` allows.
+  void followRedirects(CURL* curl, const std::string& url) const;
+
   std::string sdkKey_;
   std::optional<std::string> url_;
   std::string userAgent_;

@@ -13,6 +13,9 @@
 //     reaches a log line or `FFetchResult::Error`.
 //   - A body cap (`MaxBodyBytes`, #837): a response past it ends the fetch
 //     as `body_too_large`, enforced while the body is still arriving.
+//   - A redirect that leaves https fails the fetch as `insecure_redirect`.
+//     Best effort: the engine has no documented hook that stops a redirect,
+//     so the request to the http target may still be sent.
 //
 // UE's HTTP module is inherently asynchronous (`OnProcessRequestComplete`
 // delegate). `FetchSync` blocks the calling thread until that delegate
@@ -67,7 +70,7 @@ namespace Confeature::Internal
 	{
 		// The key cannot be fetched: empty, `.` or `..` (#803 FR-001).
 		inline constexpr const TCHAR* InvalidSdkKey = TEXT("INVALID_SDK_KEY");
-		// Connection, TLS, redirect or truncated-body failure.
+		// Connection, TLS, truncated-body or other redirect failure.
 		inline constexpr const TCHAR* TransportFailed = TEXT("HTTP request failed");
 		// The HTTP module's own request timeout fired.
 		inline constexpr const TCHAR* RequestTimedOut = TEXT("HTTP request timed out");
@@ -79,6 +82,8 @@ namespace Confeature::Internal
 		// sdk-cpp's fixed code, verbatim (a transport failure: the
 		// fetchFailed class).
 		inline constexpr const TCHAR* BodyTooLarge = TEXT("body_too_large");
+		// An https request was redirected to a URL that is not https.
+		inline constexpr const TCHAR* InsecureRedirect = TEXT("insecure_redirect");
 		// The fetch was cancelled by `FConfigFetcher::Cancel` (the client
 		// closed). Never logged.
 		inline constexpr const TCHAR* Cancelled = TEXT("fetch cancelled");
@@ -118,6 +123,14 @@ namespace Confeature::Internal
 	// there deadlocks (#832). True when `Done` fired.
 	CONFEATURE_API bool WaitForCompletion(FEvent& Done, double Seconds);
 
+	// True when `Url` names the https scheme, in any letter case.
+	CONFEATURE_API bool IsHttpsUrl(const FString& Url);
+
+	// Whether a redirect to `Location` is requested over https. A `Location`
+	// that names no scheme (a path, or `//host/path`) keeps the scheme of the
+	// request it answers.
+	CONFEATURE_API bool IsRedirectTargetHttps(bool bFromHttps, const FString& Location);
+
 	// The header half of the body cap (#837): true when a `Content-Length`
 	// value announces more than `MaxBodyBytes`. Only a plain decimal is
 	// read (leading zeros ignored); anything else is the backend's to
@@ -149,7 +162,8 @@ namespace Confeature::Internal
 	// leaves `FetchSync` exactly as it is without it (one null check each).
 	struct FFetchTestHooks
 	{
-		// Replaces `Request->ProcessRequest()`. Lets a test model a backend
+		// Replaces `Request->ProcessRequest()`. Lets a test fire the
+		// request's delegates itself, with no network, or model a backend
 		// that fires the completion delegate from inside ProcessRequest and
 		// then returns false (or one that refuses without firing it).
 		TFunction<bool(const TSharedRef<IHttpRequest, ESPMode::ThreadSafe>&)> ProcessRequest;

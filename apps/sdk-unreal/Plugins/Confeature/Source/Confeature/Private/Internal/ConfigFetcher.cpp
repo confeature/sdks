@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <type_traits>
+#include <utility>
 
 namespace Confeature::Internal
 {
@@ -112,6 +113,11 @@ namespace Confeature::Internal
 		// writes into live memory, never into a returned stack frame.
 		struct FFetchState
 		{
+			explicit FFetchState(bool bOriginIsHttps)
+				: bHopIsHttps(bOriginIsHttps)
+			{
+			}
+
 			FFetchResult Result;
 			FEventRef DoneEvent{EEventMode::ManualReset};
 
@@ -134,16 +140,27 @@ namespace Confeature::Internal
 			// transfer, so the backend stops buffering it; the completion
 			// that cancel fires then reports `body_too_large`. Later calls
 			// (one per progress tick until the cancel lands) do nothing.
-			void RefuseBody(const FHttpRequestPtr& Request)
-			{
-				bool bExpected = false;
-				if (bBodyTooLarge.compare_exchange_strong(bExpected, true) && Request.IsValid())
-				{
-					Request->CancelRequest();
-				}
-			}
+			void RefuseBody(const FHttpRequestPtr& Request) { CancelOnce(bBodyTooLarge, Request); }
 
 			bool IsBodyTooLarge() const { return bBodyTooLarge.load(); }
+
+			// SECURITY: the URL carries the SDK key, so after an https request
+			// a redirect to any other scheme is refused, on each hop. The
+			// engine has no documented redirect hook: the cancel may land after
+			// the next request left, and then only the result is refused.
+			void OnRedirect(const FHttpRequestPtr& Request, const FString& Location)
+			{
+				const bool bFromHttps = bHopIsHttps.load();
+				const bool bToHttps = IsRedirectTargetHttps(bFromHttps, Location);
+				if (bFromHttps && !bToHttps)
+				{
+					CancelOnce(bInsecureRedirect, Request);
+					return;
+				}
+				bHopIsHttps.store(bToHttps);
+			}
+
+			bool IsInsecureRedirect() const { return bInsecureRedirect.load(); }
 
 			// `FConfigFetcher::Cancel` (the client's Close): the completion
 			// the cancel fires reports `FetchError::Cancelled` and logs
@@ -160,6 +177,18 @@ namespace Confeature::Internal
 			bool IsCancelled() const { return bCancelled.load(); }
 
 		private:
+			static void CancelOnce(std::atomic<bool>& bRefused, const FHttpRequestPtr& Request)
+			{
+				bool bExpected = false;
+				if (bRefused.compare_exchange_strong(bExpected, true) && Request.IsValid())
+				{
+					Request->CancelRequest();
+				}
+			}
+
+			// Whether the hop now in flight is an https request.
+			std::atomic<bool> bHopIsHttps;
+			std::atomic<bool> bInsecureRedirect{false};
 			std::atomic<bool> bClaimed{false};
 			std::atomic<bool> bBodyTooLarge{false};
 			std::atomic<bool> bCancelled{false};
@@ -178,6 +207,34 @@ namespace Confeature::Internal
 			else
 			{
 				return IsReceivedCountOverCap(static_cast<uint64>(BytesReceived));
+			}
+		}
+
+		// Whether this engine's response tells the URL it finally came from.
+		// Asked of the type, because the oldest supported engine may lack it.
+		template <typename ResponseType, typename = void>
+		struct THasEffectiveUrl : std::false_type
+		{
+		};
+		template <typename ResponseType>
+		struct THasEffectiveUrl<ResponseType,
+			std::void_t<decltype(std::declval<const ResponseType&>().GetEffectiveURL())>> : std::true_type
+		{
+		};
+
+		// True when the engine says the response came from a URL that is not
+		// https. False when it does not say.
+		template <typename ResponseType>
+		bool CameFromOutsideHttps([[maybe_unused]] const ResponseType& Response)
+		{
+			if constexpr (THasEffectiveUrl<ResponseType>::value)
+			{
+				const FString FinalUrl = Response.GetEffectiveURL();
+				return !FinalUrl.IsEmpty() && !IsHttpsUrl(FinalUrl);
+			}
+			else
+			{
+				return false;
 			}
 		}
 	}
@@ -222,6 +279,8 @@ namespace Confeature::Internal
 			double TimeoutFloor = 0.0;
 			TSharedPtr<IConfeatureLogger> Logger;
 			FString SdkKey;
+			// Whether the request that starts the fetch is https.
+			bool bOriginIsHttps = false;
 		};
 
 		// False only for a header block KNOWN not to carry this response's
@@ -242,12 +301,16 @@ namespace Confeature::Internal
 			return Code <= 0 || Code >= 400 || (Code >= 200 && Code < 300);
 		}
 
-		// #837 header half of the cap: a declared length over it is refused
-		// as its header lands.
+		// A redirect that leaves https, and a declared length over the cap
+		// (#837), are refused as their header lands.
 		void OnHeaderReceived(
 			const FStateRef& State, FHttpRequestPtr Request, const FString& Name, const FString& Value)
 		{
-			if (Name.Equals(TEXT("Content-Length"), ESearchCase::IgnoreCase) && IsDeclaredLengthOverCap(Value)
+			if (Name.Equals(TEXT("Location"), ESearchCase::IgnoreCase))
+			{
+				State->OnRedirect(Request, Value);
+			}
+			else if (Name.Equals(TEXT("Content-Length"), ESearchCase::IgnoreCase) && IsDeclaredLengthOverCap(Value)
 				&& IsBodyBlockCandidate(Request))
 			{
 				State->RefuseBody(Request);
@@ -357,6 +420,13 @@ namespace Confeature::Internal
 				State->Result.Status = EFetchStatus::Failed;
 				State->Result.Error = FetchError::Cancelled;
 			}
+			else if (State->IsInsecureRedirect()
+				|| (Ctx.bOriginIsHttps && Response.IsValid() && CameFromOutsideHttps(*Response)))
+			{
+				// Whatever the target answered, a 200 included: a config that
+				// the engine reports as coming over http is not applied.
+				State->Result = Fail(FetchError::InsecureRedirect, Ctx.Logger, Ctx.SdkKey);
+			}
 			else
 			{
 				State->Result = ClassifyResponse(Ctx, State->IsBodyTooLarge(), Response, bSuccess);
@@ -378,9 +448,9 @@ namespace Confeature::Internal
 			int32 TimeoutSeconds;
 		};
 
-		// Builds the GET and binds its three delegates (the cap's header and
-		// progress halves, the completion) to `State`, which they share and
-		// may keep alive past FetchSync.
+		// Builds the GET and binds its three delegates (header, progress and
+		// completion) to `State`, which they share and may keep alive past
+		// FetchSync.
 		FRequestRef BindRequest(const FRequestSpec& Spec,
 			const FStateRef& State,
 			const TSharedRef<FCompletionCounts, ESPMode::ThreadSafe>& Counts,
@@ -477,6 +547,42 @@ namespace Confeature::Internal
 		return true;
 	}
 
+	namespace
+	{
+		// The scheme a URL names, in lower case; empty for a relative one
+		// (RFC 3986, section 3.1).
+		FString SchemeOf(const FString& Url)
+		{
+			const FString Trimmed = Url.TrimStart();
+			for (int32 I = 0; I < Trimmed.Len(); ++I)
+			{
+				const TCHAR C = Trimmed[I];
+				const bool bLetter = (C >= TEXT('a') && C <= TEXT('z')) || (C >= TEXT('A') && C <= TEXT('Z'));
+				const bool bOther
+					= (C >= TEXT('0') && C <= TEXT('9')) || C == TEXT('+') || C == TEXT('-') || C == TEXT('.');
+				if (I > 0 && C == TEXT(':'))
+				{
+					return Trimmed.Left(I).ToLower();
+				}
+				if (!bLetter && (I == 0 || !bOther))
+				{
+					break;
+				}
+			}
+			return FString();
+		}
+	}
+
+	bool IsHttpsUrl(const FString& Url)
+	{
+		return SchemeOf(Url).Equals(TEXT("https"), ESearchCase::CaseSensitive);
+	}
+
+	bool IsRedirectTargetHttps(bool bFromHttps, const FString& Location)
+	{
+		return SchemeOf(Location).IsEmpty() ? bFromHttps : IsHttpsUrl(Location);
+	}
+
 	bool IsDeclaredLengthOverCap(const FString& ContentLength)
 	{
 		FString Value = ContentLength.TrimStartAndEnd();
@@ -560,9 +666,10 @@ namespace Confeature::Internal
 			return Fail(FetchError::InvalidSdkKey,
 				FString::Printf(TEXT("%s, no request sent"), FetchError::InvalidSdkKey), Logger, SdkKey);
 		}
-		const FStateRef State = MakeShared<FFetchState, ESPMode::ThreadSafe>();
 		FRequestSpec Spec{ResolvedUrl, UserAgentString, PrevETag, TimeoutSeconds};
-		FCompletionContext Ctx{FPlatformTime::Seconds(), static_cast<double>(TimeoutSeconds) * 0.9, Logger, SdkKey};
+		FCompletionContext Ctx{FPlatformTime::Seconds(), static_cast<double>(TimeoutSeconds) * 0.9, Logger, SdkKey,
+			IsHttpsUrl(ResolvedUrl)};
+		const FStateRef State = MakeShared<FFetchState, ESPMode::ThreadSafe>(Ctx.bOriginIsHttps);
 		const FRequestRef Request = BindRequest(Spec, State, Counts, MoveTemp(Ctx));
 		TrackInFlight([State, WeakRequest = TWeakPtr<IHttpRequest, ESPMode::ThreadSafe>(Request)]()
 			{ State->Cancel(WeakRequest.Pin()); });
