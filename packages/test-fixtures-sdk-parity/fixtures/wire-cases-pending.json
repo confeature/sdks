@@ -41,10 +41,6 @@
       "ticket": "#1001",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
-    "sdk-rust": {
-      "ticket": "#998",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
     "sdk-swift": {
       "ticket": "#1000",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
