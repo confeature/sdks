@@ -20,7 +20,7 @@ dependencies:
 > pub.dev publish is deferred; for now, point at the monorepo via a
 > `git` dependency or build locally from `apps/sdk-dart/`.
 
-Requires Dart SDK ≥ 3.0 (records). Pure-Dart — works under the Dart VM,
+Requires Dart SDK ≥ 3.4. Pure-Dart — works under the Dart VM,
 Flutter (iOS / Android / web / desktop), and AOT snapshots. No Flutter
 dependency in the package itself; Flutter consumers integrate
 `path_provider` themselves via a custom [`ConfigCache`](#config-cache)
@@ -73,9 +73,7 @@ redirects at most, then fails with `TOO_MANY_REDIRECTS`.
 
 On the web the reason is `NETWORK_ERROR`, because the browser hides the target
 of a redirect. On an `https` page the browser follows a redirect to `https` and
-blocks one to `http`. On any other page every redirect is refused. This needs
-`package:http` 1.3.0 or later: with an older version, a page that is not
-`https` follows redirects, also to `http`.
+blocks one to `http`. On any other page every redirect is refused.
 
 ## Polling modes
 
