@@ -75,6 +75,10 @@ On the web the reason is `NETWORK_ERROR`, because the browser hides the target
 of a redirect. On an `https` page the browser follows a redirect to `https` and
 blocks one to `http`. On any other page every redirect is refused.
 
+If your app sets its own HTTP client with `runWithClient` from `package:http`, the
+SDK uses it. That client must respect `followRedirects`: if it follows a
+redirect to `http` itself, your SDK key leaves in clear text.
+
 ## Polling modes
 
 Mirrors `configcat_client`'s three options 1:1:
