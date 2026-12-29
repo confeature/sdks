@@ -319,9 +319,6 @@ class ConfigFetcher {
     final reference = Uri.tryParse(location);
     if (reference == null) throw const _RedirectFailure('NETWORK_ERROR');
     final target = from.resolveUri(reference);
-    if (from.isScheme('https') && !target.isScheme('https')) {
-      throw const _RedirectFailure('INSECURE_REDIRECT');
-    }
     final usable = target.isScheme('http') || target.isScheme('https');
     if (!usable || target.host.isEmpty) {
       throw const _RedirectFailure('NETWORK_ERROR');
