@@ -14,10 +14,11 @@ issue_tracker: https://github.com/confeature/sdks/issues
 # `path_provider` into a custom `ConfigCache` if they want filesystem
 # persistence on mobile (see README §Flutter).
 environment:
-  sdk: ^3.0.0
+  sdk: ^3.4.0
 
 dependencies:
-  http: ^1.0.0
+  # Before 1.3.0 a browser followed redirects even when told not to, also to http.
+  http: ^1.3.0
   crypto: ^3.0.0
   meta: ^1.0.0
 

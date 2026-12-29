@@ -25,7 +25,8 @@
 ///   - "failed": network error / non-2xx / timeout / unusable key or
 ///     base URL. `error` carries a fixed reason code with NO SDK key:
 ///     `TIMEOUT`, `NETWORK_ERROR`, `FETCH_EXCEPTION`, `MALFORMED_JSON`,
-///     `INVALID_SDK_KEY`, `INVALID_REQUEST` or `HTTP <status>`.
+///     `INVALID_SDK_KEY`, `INVALID_REQUEST`, `INSECURE_REDIRECT`,
+///     `TOO_MANY_REDIRECTS` or `HTTP <status>`.
 library;
 
 import 'dart:async';
@@ -85,10 +86,19 @@ class FetchResult {
   final String? error;
 }
 
+/// Ends a redirect chain with a fixed, key-free reason code.
+class _RedirectFailure implements Exception {
+  const _RedirectFailure(this.reason);
+
+  final String reason;
+}
+
 /// HTTP-backed config fetcher. Holds a single `package:http` client so
 /// connection pooling works across repeated fetches.
 class ConfigFetcher {
   /// Construct a fetcher.
+  ///
+  /// [pageUri] is the page a browser shows; it defaults to `Uri.base`.
   ConfigFetcher({
     required String sdkKey,
     required String version,
@@ -96,15 +106,22 @@ class ConfigFetcher {
     String? baseUrl,
     this.requestTimeout = const Duration(seconds: 30),
     http.Client? httpClient,
+    @visibleForTesting Uri? pageUri,
   })  : _sdkKey = sdkKey,
         _baseUrl = (baseUrl ?? defaultBaseUrl).replaceFirst(RegExp(r'/+$'), ''),
         _userAgent = 'confeature-dart-sdk/$version',
-        _httpClient = httpClient ?? http.Client();
+        _httpClient = httpClient ?? http.Client(),
+        _browserFollowsRedirects = _isHttpsPage(pageUri);
 
   /// Production CDN base URL. Customers override via the client option.
   static const String defaultBaseUrl = 'https://cdn.confeature.io';
 
-  /// Per-request HTTP timeout.
+  /// Redirects followed before a fetch gives up.
+  static const int _maxRedirects = 10;
+
+  static const Set<int> _redirectStatuses = {301, 302, 303, 307, 308};
+
+  /// Time limit of one fetch, the redirects it follows included.
   final Duration requestTimeout;
 
   /// The logger to which non-success fetch outcomes are emitted.
@@ -114,6 +131,7 @@ class ConfigFetcher {
   final String _baseUrl;
   final String _userAgent;
   final http.Client _httpClient;
+  final bool _browserFollowsRedirects;
 
   /// The full CDN URL targeted by every fetch call, or `null` when the
   /// key cannot be a URL path segment and the fetcher refuses to fetch.
@@ -249,13 +267,79 @@ class ConfigFetcher {
       return const FetchResult.failed('INVALID_REQUEST');
     }
     try {
-      final response = await _httpClient
-          .get(uri, headers: _buildHeaders(etag))
-          .timeout(requestTimeout);
-      return _parse(response);
+      return _parse(await _get(uri, etag));
       // ignore: avoid_catches_without_on_clauses — fail-closed guard.
     } catch (exc) {
       return _handleException(_classifyError(exc));
+    }
+  }
+
+  /// GET [first] and the redirects it leads to, all within [requestTimeout].
+  Future<http.Response> _get(Uri first, String? etag) {
+    final clock = Stopwatch()..start();
+    var timedOut = false;
+
+    Future<http.Response> walk() async {
+      var uri = first;
+      for (var followed = 0;; followed++) {
+        // An answer that comes after the time limit starts no new request.
+        if (timedOut || clock.elapsed >= requestTimeout) {
+          throw TimeoutException(null, requestTimeout);
+        }
+        final request = http.Request('GET', uri)
+          ..headers.addAll(_buildHeaders(etag))
+          ..followRedirects = _browserFollowsRedirects;
+        final response = await _httpClient.send(request);
+        final location = _redirectStatuses.contains(response.statusCode)
+            ? response.headers['location']
+            : null;
+        if (location == null) return http.Response.fromStream(response);
+        // A redirect's body is dropped: reading it to its end could last as
+        // long as its sender likes.
+        response.stream.listen(null).cancel().ignore();
+        uri = _redirectTarget(uri, location);
+        if (followed == _maxRedirects) {
+          throw const _RedirectFailure('TOO_MANY_REDIRECTS');
+        }
+      }
+    }
+
+    return walk().timeout(requestTimeout, onTimeout: () {
+      timedOut = true;
+      throw TimeoutException(null, requestTimeout);
+    });
+  }
+
+  /// The URI [location] names, resolved against [from], the URI just
+  /// requested. Throws a [_RedirectFailure] when it must not be requested.
+  ///
+  /// SECURITY: the URL holds the SDK key, so after an `https` request only an
+  /// `https` target is allowed. `Uri` puts every scheme in lower case.
+  static Uri _redirectTarget(Uri from, String location) {
+    final reference = Uri.tryParse(location);
+    if (reference == null) throw const _RedirectFailure('NETWORK_ERROR');
+    final target = from.resolveUri(reference);
+    if (from.isScheme('https') && !target.isScheme('https')) {
+      throw const _RedirectFailure('INSECURE_REDIRECT');
+    }
+    final usable = target.isScheme('http') || target.isScheme('https');
+    if (!usable || target.host.isEmpty) {
+      throw const _RedirectFailure('NETWORK_ERROR');
+    }
+    return target;
+  }
+
+  /// Whether [page] (default `Uri.base`) is an `https` web page.
+  ///
+  /// There the browser follows redirects itself, because it hides their
+  /// target from the SDK, and it blocks an `http` target. On any other page
+  /// it would not block one. Outside a browser `Uri.base` is a `file:` URI.
+  static bool _isHttpsPage(Uri? page) {
+    try {
+      return (page ?? Uri.base).isScheme('https');
+    } on Object catch (_) {
+      // `Uri.base` throws where there is no page and no working directory.
+      return false;
     }
   }
 
@@ -268,6 +352,7 @@ class ConfigFetcher {
   /// error's type picks the code.
   static String _classifyError(Object exc) {
     if (exc is TimeoutException) return 'TIMEOUT';
+    if (exc is _RedirectFailure) return exc.reason;
     if (exc is http.ClientException) return 'NETWORK_ERROR';
     return 'FETCH_EXCEPTION';
   }

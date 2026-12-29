@@ -106,6 +106,32 @@ final class ConfeatureClientIntegrationTests: XCTestCase {
         XCTAssertTrue(value)
     }
 
+    func testAFailedRefreshKeepsTheCachedConfig() async {
+        MockURLProtocol.handler = { _ in
+            MockURLProtocol.requestCount == 1
+                ? MockResponse(statusCode: 200, headers: ["ETag": "v1"], body: Self.testConfigBody)
+                : MockResponse(statusCode: 500, headers: [:], body: "")
+        }
+        let options = ConfeatureClientOptions(
+            pollingMode: .manualPoll,
+            requestTimeout: 5,
+            cacheDirectory: CacheDirectorySentinel.memory,
+            logger: NoOpLogger(),
+            urlSession: makeSession()
+        )
+        let client = ConfeatureClient(sdkKey: Self.testSdkKey, options: options)
+        defer { client.close() }
+
+        let first = await client.forceRefresh()
+        XCTAssertTrue(first.isSuccess)
+        let second = await client.forceRefresh()
+        XCTAssertFalse(second.isSuccess)
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+
+        let value = await client.getValue(forKey: "feature.on", defaultValue: false)
+        XCTAssertTrue(value, "the flag lost its cached value after a failed refresh")
+    }
+
     func testForceRefreshPersistsToCustomConfigCache() async {
         MockURLProtocol.handler = { _ in
             MockResponse(

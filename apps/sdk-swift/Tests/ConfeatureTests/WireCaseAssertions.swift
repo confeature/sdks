@@ -20,22 +20,30 @@ enum WireCaseAssertions {
 
     /// What one fetch sent, as the suite observed it: the request target's
     /// path (still percent-encoded, query excluded), the full target, and
-    /// the If-None-Match header (nil when absent).
+    /// the If-None-Match header (nil when absent). It is the first request,
+    /// when the fetch was redirected.
     struct SentRequest {
         let path: String
         let url: String
         let ifNoneMatch: String?
+        /// The scheme the origin was served on; nil when not observed.
+        var originScheme: String?
+        /// Whether the origin really answered with the case's redirect.
+        var redirectSent = false
+        /// How many requests reached the http target of a redirect; nil when
+        /// the suite counted none.
+        var downgradeTargetRequests: Int?
     }
 
     /// Every field this consumer reads. A corpus field outside these sets
     /// fails its case (schema 1.3): a new expectation is never skipped.
     private static let knownFields: [String: Set<String>] = [
         "case": ["id", "description", "given", "server", "expected"],
-        "given": ["previousEtag", "baseUrl", "sdkKey"],
-        "server": ["behavior", "status", "headers", "bodyRef", "body"],
+        "given": ["previousEtag", "baseUrl", "sdkKey", "originScheme"],
+        "server": ["behavior", "status", "headers", "bodyRef", "body", "redirect"],
         "expected": [
             "requestHeaderIfNoneMatch", "outcome", "resultingEtag", "hasConfig", "errorClass",
-            "requestUrlPrefix", "requestPath",
+            "requestUrlPrefix", "requestPath", "downgradeTargetRequests", "failureReason",
         ],
     ]
 
@@ -176,15 +184,16 @@ enum WireCaseAssertions {
     ///   - `timeout`                            -> timeout (NSURLErrorTimedOut)
     ///   - `connection_lost`, `connect_error`,  -> fetchFailed (transport)
     ///     `offline`, `too_many_redirects`,
-    ///     `network_error`, `NON_HTTP_RESPONSE`
+    ///     `insecure_redirect`, `network_error`,
+    ///     `NON_HTTP_RESPONSE`
     static func errorClass(_ error: String?) -> String {
         guard let error else { return "unknown" }
         switch error {
         case "MALFORMED_JSON": return "parseFailed"
         case "INVALID_SDK_KEY", "HTTP 403", "HTTP 404": return "invalidSdkKey"
         case "timeout": return "timeout"
-        case "connection_lost", "connect_error", "offline", "too_many_redirects", "network_error",
-            "NON_HTTP_RESPONSE":
+        case "connection_lost", "connect_error", "offline", "too_many_redirects",
+            "insecure_redirect", "network_error", "NON_HTTP_RESPONSE":
             return "fetchFailed"
         default:
             return error.hasPrefix("HTTP ") ? "fetchFailed" : "unknown"
@@ -198,7 +207,9 @@ enum WireCaseAssertions {
         result: ConfigFetcher.FetchResult, file: StaticString = #filePath, line: UInt = #line
     ) {
         assertRequest(wireCase, sdkKey: sdkKey, sent: sent, file: file, line: line)
+        assertRedirect(wireCase, sent: sent, file: file, line: line)
         assertOutcome(wireCase, result: result, file: file, line: line)
+        assertFailureReason(wireCase, sdkKey: sdkKey, result: result, file: file, line: line)
     }
 
     /// The request side: the exact path as sent, no legacy `/v2/`, a custom
@@ -245,6 +256,50 @@ enum WireCaseAssertions {
                 "case \(id): requestHeaderIfNoneMatch is neither null nor a string", file: file,
                 line: line)
         }
+    }
+
+    /// The redirect side: the suite served what the case describes, and the
+    /// http target received exactly the allowed number of requests.
+    static func assertRedirect(
+        _ wireCase: WireCase, sent: SentRequest, file: StaticString, line: UInt
+    ) {
+        let id = id(wireCase)
+        if let scheme = given(wireCase)["originScheme"] as? String {
+            XCTAssertEqual(
+                sent.originScheme, scheme, "\(id): the origin's scheme", file: file, line: line)
+        }
+        if server(wireCase)["redirect"] != nil {
+            XCTAssertTrue(
+                sent.redirectSent, "\(id): the origin never sent the redirect", file: file,
+                line: line)
+        }
+        guard let allowed = expected(wireCase)["downgradeTargetRequests"] as? Int else { return }
+        guard let got = sent.downgradeTargetRequests else {
+            XCTFail("\(id): this suite counted no http target", file: file, line: line)
+            return
+        }
+        if got != allowed {
+            XCTFail(
+                "\(id): requests to the http downgrade target: expected \(allowed), got \(got)",
+                file: file, line: line)
+        }
+    }
+
+    /// The fixed failure reason, compared in lower case, and that it carries
+    /// neither the key nor a URL.
+    static func assertFailureReason(
+        _ wireCase: WireCase, sdkKey: String, result: ConfigFetcher.FetchResult,
+        file: StaticString, line: UInt
+    ) {
+        guard let wanted = expected(wireCase)["failureReason"] as? String else { return }
+        let id = id(wireCase)
+        let reason = result.error ?? "<none>"
+        XCTAssertTrue(
+            reason.lowercased().contains(wanted), "\(id): failure reason \(reason), not \(wanted)",
+            file: file, line: line)
+        XCTAssertFalse(
+            reason.contains(sdkKey) || reason.contains("://"),
+            "\(id): the failure reason carries the SDK key or a URL", file: file, line: line)
     }
 
     /// The outcome side: the typed status and reason code against the

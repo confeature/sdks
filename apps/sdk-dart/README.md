@@ -20,7 +20,7 @@ dependencies:
 > pub.dev publish is deferred; for now, point at the monorepo via a
 > `git` dependency or build locally from `apps/sdk-dart/`.
 
-Requires Dart SDK ≥ 3.0 (records). Pure-Dart — works under the Dart VM,
+Requires Dart SDK ≥ 3.4. Pure-Dart — works under the Dart VM,
 Flutter (iOS / Android / web / desktop), and AOT snapshots. No Flutter
 dependency in the package itself; Flutter consumers integrate
 `path_provider` themselves via a custom [`ConfigCache`](#config-cache)
@@ -62,6 +62,22 @@ fetches the latest config every 60 seconds in the background. Each
 `getValue` call returns the in-memory cached value (sub-millisecond)
 and falls back to the supplied default on any failure path. The SDK
 never throws from a public method.
+
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log, the `onError` hook and
+`RefreshResult.error` give the reason, `INSECURE_REDIRECT`. A fetch follows 10
+redirects at most, then fails with `TOO_MANY_REDIRECTS`.
+
+On the web the reason is `NETWORK_ERROR`, because the browser hides the target
+of a redirect. On an `https` page the browser follows a redirect to `https` and
+blocks one to `http`. On any other page every redirect is refused.
+
+If your app sets its own HTTP client with `runWithClient` from `package:http`, the
+SDK uses it. That client must respect `followRedirects`: if it follows a
+redirect to `http` itself, your SDK key leaves in clear text.
 
 ## Polling modes
 

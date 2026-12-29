@@ -198,6 +198,40 @@ void main() {
       }
     });
 
+    test('a failed refresh keeps the cached config', () async {
+      var requests = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        requests++;
+        req.response.statusCode = requests == 1 ? 200 : 500;
+        if (requests == 1) {
+          req.response.write('{"p":{},"f":{"k":{"t":0,"v":{"b":true}}}}');
+        }
+        await req.response.close();
+      });
+      final client = ConfeatureClient.get(
+        _testSdkKey,
+        pollingMode: const ManualPoll(),
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        cache: _InMemoryCache(),
+        logger: StderrLogger(level: LogLevel.off),
+      );
+      try {
+        expect(await client.getValue('k', false), isFalse);
+        expect((await client.forceRefresh()).success, isTrue);
+        expect(await client.getValue('k', false), isTrue);
+        final failed = await client.forceRefresh();
+        expect(failed.success, isFalse);
+        expect(failed.error, equals('HTTP 500'));
+        expect(requests, equals(2));
+        expect(await client.getValue('k', false), isTrue,
+            reason: 'the flag lost its cached value after a failed refresh');
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
     test('client.getValue returns default on cold-start failure', () async {
       // Bind a port + close it so the SDK gets a connection refused.
       final tmp = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

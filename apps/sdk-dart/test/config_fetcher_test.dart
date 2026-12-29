@@ -18,6 +18,8 @@ import 'package:test/test.dart';
 import 'package:confeature/src/internal/config_fetcher.dart';
 import 'package:confeature/confeature.dart';
 
+import 'recording_logger.dart';
+
 void main() {
   group('ConfigFetcher', () {
     const sdkKey =
@@ -145,7 +147,7 @@ void main() {
           requests++;
           return http.Response('{"f":{}}', 200);
         });
-        final logger = _RecordingLogger();
+        final logger = RecordingLogger();
         final fetcher = ConfigFetcher(
           sdkKey: key,
           version: '0.1.0',
@@ -191,7 +193,7 @@ void main() {
             requests++;
             return http.Response('{"f":{}}', 200);
           });
-          final logger = _RecordingLogger();
+          final logger = RecordingLogger();
           final fetcher = ConfigFetcher(
             sdkKey: key,
             version: '0.1.0',
@@ -205,7 +207,7 @@ void main() {
           expect(result.status, equals(FetchStatus.failed));
           expect(result.error, equals('INVALID_REQUEST'));
           expect(logger.lines.single, contains('INVALID_REQUEST'));
-          _expectKeyFree(key, logger, result);
+          expectKeyFree(key, logger, result);
         });
       }
 
@@ -217,7 +219,7 @@ void main() {
             requests++;
             return http.Response('{"f":{}}', 200);
           });
-          final logger = _RecordingLogger();
+          final logger = RecordingLogger();
           final fetcher = ConfigFetcher(
             sdkKey: key,
             version: '0.1.0',
@@ -289,7 +291,7 @@ void main() {
         (req) async => throw http.ClientException(
             'connection refused: ${req.url}', req.url),
       );
-      final logger = _RecordingLogger();
+      final logger = RecordingLogger();
       final fetcher = ConfigFetcher(
         sdkKey: sdkKey,
         version: '0.1.0',
@@ -299,14 +301,14 @@ void main() {
       final result = await fetcher.fetch();
       expect(result.status, equals(FetchStatus.failed));
       expect(result.error, equals('NETWORK_ERROR'));
-      _expectKeyFree(sdkKey, logger, result);
+      expectKeyFree(sdkKey, logger, result);
       fetcher.close();
     });
 
     test('any other exception → FETCH_EXCEPTION, key-free', () async {
       final mock =
           MockClient((req) async => throw StateError('boom at ${req.url}'));
-      final logger = _RecordingLogger();
+      final logger = RecordingLogger();
       final fetcher = ConfigFetcher(
         sdkKey: sdkKey,
         version: '0.1.0',
@@ -315,7 +317,7 @@ void main() {
       );
       final result = await fetcher.fetch();
       expect(result.error, equals('FETCH_EXCEPTION'));
-      _expectKeyFree(sdkKey, logger, result);
+      expectKeyFree(sdkKey, logger, result);
       fetcher.close();
     });
   });
@@ -362,14 +364,14 @@ void main() {
     const expectedCodes = {
       'timeout': 'TIMEOUT',
       'reset': 'NETWORK_ERROR',
-      'redirect-loop': 'NETWORK_ERROR',
+      'redirect-loop': 'TOO_MANY_REDIRECTS',
     };
 
     for (final shape in keys.entries) {
       for (final failure in expectedCodes.entries) {
         test('${failure.key} with a ${shape.key} key', () async {
           mode = failure.key;
-          final logger = _RecordingLogger();
+          final logger = RecordingLogger();
           final fetcher = ConfigFetcher(
             sdkKey: shape.value,
             version: '0.1.0',
@@ -382,52 +384,9 @@ void main() {
           expect(result.status, equals(FetchStatus.failed));
           expect(result.error, equals(failure.value));
           expect(logger.lines, isNotEmpty);
-          _expectKeyFree(shape.value, logger, result);
+          expectKeyFree(shape.value, logger, result);
         });
       }
     }
   });
-}
-
-/// Records every log line, at every level.
-class _RecordingLogger extends Logger {
-  final List<String> lines = [];
-
-  @override
-  void debug(String message) => lines.add(message);
-
-  @override
-  void info(String message) => lines.add(message);
-
-  @override
-  void warning(String message) => lines.add(message);
-
-  @override
-  void error(String message) => lines.add(message);
-}
-
-/// The secret parts of [key]: the full key and each random part (the
-/// 22-character parts of a ConfigCat-shaped key, the 32-character parts
-/// of a legacy key).
-List<String> _secretParts(String key) {
-  if (key.startsWith('configcat-sdk-1/')) {
-    return [key, ...key.split('/').skip(1)];
-  }
-  const prefix = 'confeature-sdk-1-';
-  final body = key.substring(prefix.length);
-  return [key, body.substring(0, 32), body.substring(33)];
-}
-
-void _expectKeyFree(String key, _RecordingLogger logger, FetchResult result) {
-  for (final secret in _secretParts(key)) {
-    for (final line in logger.lines) {
-      expect(line, isNot(contains(secret)), reason: 'log line leaks the key');
-      expect(line, isNot(contains(Uri.encodeComponent(secret))),
-          reason: 'log line leaks the escaped key');
-      expect(line, isNot(contains(ConfigFetcher.pathEscape(secret)!)),
-          reason: 'log line leaks the path-escaped key');
-    }
-    expect(result.error ?? '', isNot(contains(secret)),
-        reason: 'FetchResult.error leaks the key');
-  }
 }

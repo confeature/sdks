@@ -9,10 +9,6 @@
       "ticket": "#999",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
-    "sdk-dart": {
-      "ticket": "#1000",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
     "sdk-dotnet": {
       "ticket": "#1001",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
@@ -39,10 +35,6 @@
     },
     "sdk-ruby": {
       "ticket": "#1001",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
-    "sdk-swift": {
-      "ticket": "#1000",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
     "sdk-unreal": {
