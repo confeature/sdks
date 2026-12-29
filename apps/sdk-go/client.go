@@ -20,6 +20,8 @@ import (
 
 // RefreshResult is returned by ForceRefresh / ForceRefreshWithContext.
 // Success=true means the underlying fetch returned 200 or 304.
+// Otherwise Error says why, as a fixed reason that never quotes the SDK
+// key or a URL.
 type RefreshResult struct {
 	Success bool
 	Error   error
@@ -170,7 +172,7 @@ func (c *Client) fetchAndApply(ctx context.Context) pollservice.FetchResult {
 	if c.offline.Load() {
 		// Spec 101 / #267 — no HTTP while offline. Covers AutoPoll
 		// goroutine, LazyLoad on-demand fetch, ManualPoll force_refresh.
-		return pollservice.FetchResult{OK: false, Error: "OFFLINE_MODE"}
+		return pollservice.FetchResult{OK: false, Error: ErrOffline}
 	}
 	// Read the prior ETag for conditional GET.
 	var prevETag string
@@ -213,8 +215,9 @@ func (c *Client) fetchAndApply(ctx context.Context) pollservice.FetchResult {
 		// fetch error path routes through logger.Errorf →
 		// `go log.hooks.OnError(...)`. r.Error is the fetcher's
 		// stringly-typed reason (never carries the raw SDK key).
-		c.hooks.fireError(fmt.Errorf("confeature: config fetch failed: %s", r.Error))
-		return pollservice.FetchResult{OK: false, Error: r.Error}
+		err := fmt.Errorf("confeature: config fetch failed: %s", r.Error)
+		c.hooks.fireError(err)
+		return pollservice.FetchResult{OK: false, Error: err}
 	}
 }
 

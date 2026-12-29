@@ -4,6 +4,7 @@ package pollservice_test
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -146,6 +147,29 @@ func TestForceRefresh_NotStarted(t *testing.T) {
 	}
 	if r.Error == nil {
 		t.Error("ForceRefresh without Start must populate Error")
+	}
+}
+
+// TestForceRefresh_ReturnsTheFetchError: in every mode the caller gets the
+// callback's own error.
+func TestForceRefresh_ReturnsTheFetchError(t *testing.T) {
+	failure := errors.New("the fetch failed")
+	cb := func(context.Context) pollservice.FetchResult {
+		return pollservice.FetchResult{OK: false, Error: failure}
+	}
+	for name, mode := range map[string]pollservice.Mode{
+		"auto":   pollservice.AutoPollOptions{PollInterval: time.Hour},
+		"lazy":   pollservice.LazyLoadOptions{CacheRefreshInterval: time.Hour},
+		"manual": pollservice.ManualPollOptions{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := pollservice.Make(mode)
+			svc.Start(context.Background(), cb)
+			defer func() { _ = svc.Stop(time.Second) }()
+			if r := svc.ForceRefresh(context.Background()); r.Success || r.Error != failure {
+				t.Errorf("ForceRefresh: %+v; want a failure with %v", r, failure)
+			}
+		})
 	}
 }
 

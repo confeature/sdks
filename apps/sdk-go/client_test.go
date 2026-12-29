@@ -15,6 +15,7 @@ import (
 	"time"
 
 	confeature "github.com/confeature/sdks/apps/sdk-go"
+	"github.com/confeature/sdks/apps/sdk-go/internal/testutil"
 )
 
 // Spec 038 root-package unit tests. These complement parity_test.go +
@@ -161,14 +162,54 @@ func TestFailedFetchKeepsTheCachedConfig(t *testing.T) {
 	if r := client.ForceRefresh(); !r.Success {
 		t.Fatalf("first ForceRefresh: %+v; want Success=true", r)
 	}
-	if r := client.ForceRefresh(); r.Success {
+	r := client.ForceRefresh()
+	if r.Success {
 		t.Fatalf("second ForceRefresh: %+v; want Success=false", r)
+	}
+	if want := "confeature: config fetch failed: HTTP 500"; r.Error == nil || r.Error.Error() != want {
+		t.Errorf("second ForceRefresh: Error = %v; want %q", r.Error, want)
 	}
 	if got := requests.Load(); got != 2 {
 		t.Errorf("the server received %d requests; want 2", got)
 	}
 	if !client.GetBoolValue("k", false, nil) {
 		t.Error("the flag lost its cached value after a failed fetch")
+	}
+}
+
+// TestForceRefreshReportsARefusedRedirect: when the origin answers a redirect
+// from https to http, the caller gets the fixed reason, and nothing is sent to
+// the http target.
+func TestForceRefreshReportsARefusedRedirect(t *testing.T) {
+	var httpRequests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		httpRequests.Add(1)
+	}))
+	defer target.Close()
+	origin := testutil.StartTLSOrigin(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.RequestURI, http.StatusFound)
+	}))
+	client, err := confeature.NewClient(
+		testSDKKey,
+		confeature.WithManualPoll(),
+		confeature.WithBaseURL(origin.URL),
+		confeature.WithCacheDir(":memory:"),
+		confeature.WithLogger(newSilentLogger()),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	r := client.ForceRefresh()
+
+	// The exact text is also the proof that it quotes no key and no URL.
+	want := "confeature: config fetch failed: insecure_redirect"
+	if r.Success || r.Error == nil || r.Error.Error() != want {
+		t.Errorf("ForceRefresh: %+v; want a failure with %q", r, want)
+	}
+	if got := httpRequests.Load(); got != 0 {
+		t.Errorf("requests to the http target: expected 0, got %d", got)
 	}
 }
 

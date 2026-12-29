@@ -149,12 +149,15 @@ func TestOnErrorFiresOnFailedFetch(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 
-	_ = client.ForceRefresh()
+	r := client.ForceRefresh()
 
 	select {
 	case e := <-gotErr:
 		if e == nil {
 			t.Fatal("OnError received a nil error")
+		}
+		if e != r.Error {
+			t.Errorf("OnError received %q, ForceRefresh returned %v; want the same error", e, r.Error)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("OnError did not fire after a failed fetch")

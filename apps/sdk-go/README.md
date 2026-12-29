@@ -73,8 +73,8 @@ _ = client.ForceRefresh()
 
 The config URL holds your SDK key. The SDK follows a redirect to another
 `https` address, but refuses one from `https` to `http`: the refresh fails and
-your flags keep their cached values. The log and the `OnError` hook give the
-reason, `insecure_redirect`.
+your flags keep their cached values. The log, the `OnError` hook and the `Error`
+of `ForceRefresh` give the reason, `insecure_redirect`.
 
 In a `js/wasm` build this check does not run, because the JavaScript runtime
 follows redirects itself.

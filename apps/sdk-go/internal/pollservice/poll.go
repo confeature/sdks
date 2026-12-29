@@ -36,8 +36,9 @@ type RefreshResult struct {
 // internal/pollservice doesn't import internal/configfetcher
 // (keeping a clean dependency graph; the client mediates).
 type FetchResult struct {
-	OK    bool
-	Error string
+	OK bool
+	// Error is why the fetch failed, nil when OK. ForceRefresh returns it as is.
+	Error error
 }
 
 // FetchCallback is the fetch primitive bound to the client's
@@ -227,7 +228,7 @@ func (s *autoPollService) ForceRefresh(ctx context.Context) RefreshResult {
 	}
 	r := cb(ctx)
 	if !r.OK {
-		return RefreshResult{Success: false}
+		return RefreshResult{Success: false, Error: r.Error}
 	}
 	return RefreshResult{Success: true}
 }
@@ -267,7 +268,7 @@ func (s *lazyLoadService) ForceRefresh(ctx context.Context) RefreshResult {
 	}
 	r := cb(ctx)
 	if !r.OK {
-		return RefreshResult{Success: false}
+		return RefreshResult{Success: false, Error: r.Error}
 	}
 	s.lastFetchedAt.Store(time.Now().UnixNano())
 	return RefreshResult{Success: true}
@@ -318,7 +319,7 @@ func (s *manualPollService) ForceRefresh(ctx context.Context) RefreshResult {
 	}
 	r := cb(ctx)
 	if !r.OK {
-		return RefreshResult{Success: false}
+		return RefreshResult{Success: false, Error: r.Error}
 	}
 	return RefreshResult{Success: true}
 }
