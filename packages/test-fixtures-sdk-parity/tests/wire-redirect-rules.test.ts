@@ -75,6 +75,8 @@ describe("pendingErrors", () => {
     name,
     readsPending: true,
   }));
+  // The rule tests judge an entry for `sdk-go` whoever is pending today.
+  const reader: WireConsumer[] = [{ name: "sdk-go", readsPending: true }];
   const withEntry = (entry: PendingManifest["pending"][string]): PendingManifest => ({
     pending: { "sdk-go": entry },
   });
@@ -88,19 +90,22 @@ describe("pendingErrors", () => {
       pendingErrors(
         { pending: { "sdk-gopher": { ticket: "#997", cases: [REFUSED] } } },
         corpus,
-        consumers,
+        reader,
       ),
-    ).toHaveLength(1);
+    ).toEqual([expect.stringContaining("not a wire-case consumer")]);
   });
 
   it("rejects an entry for a consumer that never reads the pending file", () => {
-    const blind = consumers.map((c) => (c.name === "sdk-go" ? { ...c, readsPending: false } : c));
-    expect(
-      pendingErrors(withEntry({ ticket: "#997", cases: [REFUSED] }), corpus, blind),
-    ).toHaveLength(1);
+    const blind = reader.map((c) => ({ ...c, readsPending: false }));
+    expect(pendingErrors(withEntry({ ticket: "#997", cases: [REFUSED] }), corpus, blind)).toEqual([
+      expect.stringContaining("reads wire-cases-pending.json"),
+    ]);
   });
 
   it("rejects a non-redirect case, an unknown case, a duplicate, an empty entry, a bad ticket", () => {
+    expect(pendingErrors(withEntry({ ticket: "#997", cases: [REFUSED] }), corpus, reader)).toEqual(
+      [],
+    );
     for (const entry of [
       { ticket: "#997", cases: ["fresh-fetch-200"] },
       { ticket: "#997", cases: ["no-such-case"] },
@@ -108,10 +113,9 @@ describe("pendingErrors", () => {
       { ticket: "#997", cases: [] },
       { ticket: "997", cases: [REFUSED] },
     ]) {
-      expect(
-        pendingErrors(withEntry(entry), corpus, consumers),
-        JSON.stringify(entry),
-      ).toHaveLength(1);
+      expect(pendingErrors(withEntry(entry), corpus, reader), JSON.stringify(entry)).toHaveLength(
+        1,
+      );
     }
   });
 });

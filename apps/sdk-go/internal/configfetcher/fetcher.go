@@ -110,15 +110,25 @@ const maxRedirects = 10
 // redirects" so a redirect loop classifies by identity, not by wording.
 var errTooManyRedirects = errors.New("too many redirects")
 
-// stopRedirectLoop is net/http's default redirect policy with a sentinel
-// error classifyError can recognise.
+// errInsecureRedirect stops a redirect that leaves https.
+var errInsecureRedirect = errors.New("insecure redirect")
+
+// stopRedirectLoop is net/http's default redirect policy, plus the refusal
+// of a downgrade, with sentinel errors classifyError can recognise.
 //
 // SECURITY: before calling CheckRedirect, net/http sets the redirected
 // request's Referer to the previous URL — which carries the SDK key — so a
 // redirect to another host would hand that host the key. The header is
-// dropped on EVERY redirect; nothing else the SDK sends carries the key.
+// dropped on EVERY redirect; no other header the SDK sends carries the key.
+//
+// SECURITY: the URL itself carries the key, so after an https request only an
+// https target is followed. The rule is checked on each hop, and net/url has
+// already put both schemes in lower case.
 func stopRedirectLoop(req *http.Request, via []*http.Request) error {
 	req.Header.Del("Referer")
+	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return errInsecureRedirect
+	}
 	if len(via) >= maxRedirects {
 		return errTooManyRedirects
 	}
@@ -281,6 +291,8 @@ func classifyError(err error, fallback string) string {
 		return "context_deadline_exceeded"
 	case errors.Is(err, errTooManyRedirects):
 		return "too_many_redirects"
+	case errors.Is(err, errInsecureRedirect):
+		return "insecure_redirect"
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {

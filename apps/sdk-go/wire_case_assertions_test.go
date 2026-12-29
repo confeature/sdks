@@ -53,6 +53,9 @@ type wireGiven struct {
 	// SdkKey, when set, is the key the fetcher MUST be configured with
 	// (taken from sdk-key-shapes.json); nil means the suite's default key.
 	SdkKey *string `json:"sdkKey"`
+	// OriginScheme is the scheme the suite must serve the origin on; empty
+	// means the case does not care.
+	OriginScheme string `json:"originScheme"`
 }
 
 // decodeStrict decodes data into v, failing on any field v does not declare.
@@ -79,6 +82,16 @@ type wireServer struct {
 	Headers  map[string]string `json:"headers"`
 	BodyRef  *string           `json:"bodyRef"`
 	Body     *string           `json:"body"`
+	// Redirect, when set, is the origin's first answer; the fields above
+	// are then what the redirect's target answers.
+	Redirect *wireRedirect `json:"redirect"`
+}
+
+// wireRedirect is a redirect answer. Location is a template: `{origin}` is
+// the target's host and port, `{samePath}` the path and query as sent.
+type wireRedirect struct {
+	Status   int    `json:"status"`
+	Location string `json:"location"`
 }
 
 type wireExpected struct {
@@ -93,6 +106,11 @@ type wireExpected struct {
 	// RequestPath is the exact parsed path (query excluded) the request
 	// must carry (#803 FR-001) — its single home is the corpus.
 	RequestPath string `json:"requestPath"`
+	// DowngradeTargetRequests is how many requests may reach the http
+	// target of a redirect.
+	DowngradeTargetRequests *int `json:"downgradeTargetRequests"`
+	// FailureReason is the fixed reason the failed fetch must report.
+	FailureReason string `json:"failureReason"`
 }
 
 // UnmarshalJSON rejects an `expected` field this consumer does not read.
@@ -119,8 +137,8 @@ func (w *wireOptional) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &w.Value)
 }
 
-// sentRequest is the one request a fetch put on the wire, in the form both
-// suites can supply.
+// sentRequest is the request a fetch put on the wire (the first one, when it
+// was redirected), in the form both suites can supply.
 type sentRequest struct {
 	// Path is the request target exactly as sent, query excluded.
 	Path string
@@ -128,6 +146,11 @@ type sentRequest struct {
 	URL string
 	// IfNoneMatch is the header's value, or nil when it was not sent.
 	IfNoneMatch *string
+	// Scheme is the scheme the origin was served on.
+	Scheme string
+	// DowngradeTargetRequests is the count taken at the http target, or nil
+	// when the suite served no redirect.
+	DowngradeTargetRequests *int
 }
 
 // goErrorToClass maps the fetcher's fixed reason codes (`FetchResult.Error`)
@@ -153,8 +176,8 @@ func goErrorToClass(reason string) string {
 		return "invalidSdkKey"
 	case "context_deadline_exceeded", "timeout":
 		return "timeout"
-	case "context_canceled", "too_many_redirects", "body_read_failed", "network_error",
-		"invalid_request":
+	case "context_canceled", "too_many_redirects", "insecure_redirect", "body_read_failed",
+		"network_error", "invalid_request":
 		return "fetchFailed"
 	}
 	if strings.HasPrefix(reason, "HTTP ") {
@@ -306,7 +329,43 @@ func requestPathFor(c wireCase, sdkKey string) string {
 func assertWireCase(t *testing.T, c wireCase, sdkKey string, sent sentRequest, result configfetcher.FetchResult) {
 	t.Helper()
 	assertRequest(t, c, sdkKey, sent)
+	assertRedirect(t, c, sent)
 	assertOutcome(t, c, result)
+	assertFailureReason(t, c, sdkKey, result)
+}
+
+// assertRedirect checks that the suite served what the case describes, then
+// that the http target received exactly the allowed number of requests.
+func assertRedirect(t *testing.T, c wireCase, sent sentRequest) {
+	t.Helper()
+	if want := c.Given.OriginScheme; want != "" && sent.Scheme != want {
+		t.Fatalf("%s: origin served on %q; want %q", c.ID, sent.Scheme, want)
+	}
+	if c.Server.Redirect == nil && c.Expected.DowngradeTargetRequests == nil {
+		return
+	}
+	if sent.DowngradeTargetRequests == nil {
+		t.Fatalf("%s: this suite served no redirect and counted no http target", c.ID)
+	}
+	if want := c.Expected.DowngradeTargetRequests; want != nil && *sent.DowngradeTargetRequests != *want {
+		t.Errorf("%s: requests to the http downgrade target: expected %d, got %d",
+			c.ID, *want, *sent.DowngradeTargetRequests)
+	}
+}
+
+// assertFailureReason checks the fixed reason, and that it carries neither
+// the key nor a URL.
+func assertFailureReason(t *testing.T, c wireCase, sdkKey string, result configfetcher.FetchResult) {
+	t.Helper()
+	if c.Expected.FailureReason == "" {
+		return
+	}
+	if !strings.Contains(strings.ToLower(result.Error), c.Expected.FailureReason) {
+		t.Errorf("%s: failure reason = %q; want %q", c.ID, result.Error, c.Expected.FailureReason)
+	}
+	if strings.Contains(result.Error, sdkKey) || strings.Contains(result.Error, "://") {
+		t.Errorf("%s: failure reason %q carries the SDK key or a URL", c.ID, result.Error)
+	}
 }
 
 // assertRequest checks the request side: the exact path as sent (compared
@@ -376,7 +435,7 @@ func assertOutcome(t *testing.T, c wireCase, result configfetcher.FetchResult) {
 		}
 	case "failed":
 		if result.Status != configfetcher.StatusFailed {
-			t.Fatalf("Status = %v; want failed", result.Status)
+			t.Fatalf("%s: Status = %v; want failed", c.ID, result.Status)
 		}
 		if mapped := goErrorToClass(result.Error); mapped != c.Expected.ErrorClass {
 			t.Errorf("errorClass = %q (mapped from raw=%q); want %q",

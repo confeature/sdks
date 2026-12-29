@@ -21,10 +21,6 @@
       "ticket": "#1001",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
     },
-    "sdk-go": {
-      "ticket": "#997",
-      "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
-    },
     "sdk-java": {
       "ticket": "#996",
       "cases": ["redirect-https-to-http-refused", "redirect-https-to-https-followed"]
