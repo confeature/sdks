@@ -333,6 +333,10 @@ struct MockResponse {
     let body: String
     /// When set, the transport fails instead of finishing normally.
     var failure: MockFailure?
+    /// When set, the answer is a redirect to this URL.
+    var redirectTarget: URL?
+    /// The URL the answer comes from; nil means the one requested.
+    var answeredBy: URL?
 }
 
 /// A forced transport failure (#803 FR-004).
@@ -345,7 +349,7 @@ enum MockFailure {
     case midBody(String, NSError)
 }
 
-final class MockURLProtocol: URLProtocol {
+final class MockURLProtocol: RedirectingURLProtocol {
     // Shared single-test handler. Concurrency: tests are
     // serialised by XCTest within a single suite invocation; the
     // handler is reset in `tearDown`.
@@ -384,11 +388,15 @@ final class MockURLProtocol: URLProtocol {
             return
         }
         let httpResponse = HTTPURLResponse(
-            url: request.url!,
+            url: response.answeredBy ?? request.url!,
             statusCode: response.statusCode,
             httpVersion: "HTTP/1.1",
             headerFields: response.headers
         )!
+        if let target = response.redirectTarget {
+            serveRedirect(to: target, response: httpResponse)
+            return
+        }
         client?.urlProtocol(self, didReceive: httpResponse, cacheStoragePolicy: .notAllowed)
         if case .midBody(let partial, let error) = response.failure {
             client?.urlProtocol(self, didLoad: Data(partial.utf8))
@@ -399,9 +407,5 @@ final class MockURLProtocol: URLProtocol {
             client?.urlProtocol(self, didLoad: data)
         }
         client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {
-        // No-op — the synchronous handler is already done.
     }
 }

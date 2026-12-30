@@ -31,6 +31,7 @@ import 'package:test/test.dart';
 import 'package:confeature/src/internal/config_fetcher.dart';
 import 'package:confeature/confeature.dart';
 
+import '../loopback_server.dart';
 import 'wire_case_assertions.dart';
 
 const String _sdkKey =
@@ -80,6 +81,8 @@ void main() {
         'HTTP 500': 'fetchFailed',
         'TIMEOUT': 'timeout',
         'NETWORK_ERROR': 'fetchFailed',
+        'INSECURE_REDIRECT': 'fetchFailed',
+        'TOO_MANY_REDIRECTS': 'fetchFailed',
         'FETCH_EXCEPTION': 'fetchFailed',
         'INVALID_REQUEST': 'fetchFailed',
       };
@@ -89,78 +92,137 @@ void main() {
   });
 
   group('wire-cases (#148)', () {
+    // A failure here fails every case that needs https; none is skipped.
+    late LoopbackTls tls;
+    setUpAll(() async => tls = await LoopbackTls.create());
+
     for (final c in cases) {
-      final id = c['id'] as String;
-      final given = (c['given'] as Map).cast<String, dynamic>();
-      final server = (c['server'] as Map).cast<String, dynamic>();
-      final expected = (c['expected'] as Map).cast<String, dynamic>();
-
-      test(id, () async {
-        expectOnlyKnownFields(c);
-
-        final sdkKey = sdkKeyFor(c, _sdkKey);
-        final baseUrl = (given['baseUrl'] as String?) ?? _defaultBaseUrl;
-
-        final bodyText = _resolveBody(server);
-        final behavior = (server['behavior'] as String?) ?? 'respond';
-
-        // A plain "respond" case at the default base URL is served by a raw
-        // loopback TCP responder through the SDK's REAL transport (the
-        // default `http.Client` → dart:io): the request line is judged as
-        // the bytes received, never a `Uri` the client could normalise or
-        // re-encode (#803 brief item 4). A case with its own `baseUrl`
-        // (a host loopback cannot answer for) or a non-respond behaviour
-        // keeps the MockClient — and may not carry `requestPath`.
-        final servedRaw = behavior == 'respond' && given['baseUrl'] == null;
-        _RawWireServer? raw;
-        http.Client? mock;
-        var requestTimeout = _standardTimeout;
-        http.BaseRequest? captured;
-        if (servedRaw) {
-          raw = await _RawWireServer.start(
-            server['status'] as int,
-            (server['headers'] as Map?)?.cast<String, dynamic>() ?? const {},
-            bodyText,
-          );
-        } else {
-          expect(expected.containsKey('requestPath'), isFalse,
-              reason: "Case '$id': requestPath is judged on the wire only — "
-                  'no raw-wire adapter for this case');
-          (mock, requestTimeout) = _mockTransport(
-            behavior,
-            server,
-            bodyText,
-            (req) => captured = req,
-          );
-        }
-
-        final fetcher = ConfigFetcher(
-          sdkKey: sdkKey,
-          version: '0.0.0-wire-test',
-          logger: StderrLogger(level: LogLevel.off),
-          baseUrl: raw?.baseUrl ?? baseUrl,
-          requestTimeout: requestTimeout,
-          httpClient: mock,
-        );
-
-        FetchResult result;
-        try {
-          result = await fetcher.fetch(given['previousEtag'] as String?);
-        } finally {
-          fetcher.close();
-          await raw?.close();
-        }
-
-        // ---- Judge it by the shared rules --------------------------
-        expectWireCase(
-          c,
-          sdkKey,
-          raw != null ? _sentOnWire(raw) : _sentThroughMock(captured),
-          result,
-        );
-      });
+      test(c['id'] as String, () => _runWireCase(c, tls));
     }
   });
+}
+
+/// Serves case [c], fetches it once and judges it by the shared rules.
+Future<void> _runWireCase(Map<String, dynamic> c, LoopbackTls tls) async {
+  expectOnlyKnownFields(c);
+  final given = (c['given'] as Map).cast<String, dynamic>();
+  final server = (c['server'] as Map).cast<String, dynamic>();
+  final sdkKey = sdkKeyFor(c, _sdkKey);
+
+  // A plain "respond" case at the default base URL is served by a raw
+  // loopback TCP responder through the SDK's REAL transport: the request
+  // line is judged as the bytes received, never a `Uri` the client could
+  // normalise or re-encode (#803 brief item 4). A case with its own
+  // `baseUrl` (a host loopback cannot answer for) or a non-respond
+  // behaviour keeps the MockClient.
+  final servedRaw = (server['behavior'] ?? 'respond') == 'respond' &&
+      given['baseUrl'] == null;
+  final served = servedRaw ? await _serveRaw(c, tls) : _serveThroughMock(c);
+
+  final fetcher = ConfigFetcher(
+    sdkKey: sdkKey,
+    version: '0.0.0-wire-test',
+    logger: StderrLogger(level: LogLevel.off),
+    baseUrl: served.baseUrl,
+    requestTimeout: served.timeout,
+    httpClient: served.client,
+  );
+  final FetchResult result;
+  try {
+    result = await fetcher.fetch(given['previousEtag'] as String?);
+  } finally {
+    fetcher.close();
+    await served.close();
+  }
+  expectWireCase(c, sdkKey, served.sent(), result);
+}
+
+/// A case ready to be fetched, and what its server saw afterwards.
+typedef _Served = ({
+  String baseUrl,
+  http.Client? client,
+  Duration timeout,
+  Future<void> Function() close,
+  SentRequest Function() sent,
+});
+
+/// Serves [c] on loopback: the origin on the scheme the case asks for, and,
+/// for a redirect, an http target that gives the case's own valid answer, so
+/// a fetcher that follows a downgrade succeeds there and fails the case.
+Future<_Served> _serveRaw(Map<String, dynamic> c, LoopbackTls tls) async {
+  final server = (c['server'] as Map).cast<String, dynamic>();
+  final redirect = (server['redirect'] as Map?)?.cast<String, dynamic>();
+  final answer = RawAnswer(
+    server['status'] as int,
+    headers: ((server['headers'] as Map?) ?? const {}).cast<String, String>(),
+    body: _resolveBody(server),
+  );
+  final https = (c['given'] as Map)['originScheme'] == 'https';
+  final httpTarget =
+      redirect == null ? null : await LoopbackServer.start((_) => answer);
+  late final LoopbackServer origin;
+  var redirectSent = false;
+  origin = await LoopbackServer.start((head) {
+    if (redirect == null || redirectSent) return answer;
+    redirectSent = true;
+    return RawAnswer.redirect(
+      _location(redirect['location'] as String, head.target, origin.authority,
+          httpTarget!.authority),
+      status: redirect['status'] as int,
+    );
+  }, tls: https ? tls : null);
+  return (
+    baseUrl: origin.baseUrl,
+    client: https ? tls.newClient() : null,
+    timeout: _standardTimeout,
+    close: () async {
+      await origin.close();
+      await httpTarget?.close();
+    },
+    sent: () => _sentOnWire(origin, httpTarget, redirectSent: redirectSent),
+  );
+}
+
+/// Resolves a redirect's template: `{origin}` is the http target's address
+/// in an http Location and the origin's own in an https one, `{samePath}`
+/// the target of the request being redirected.
+String _location(
+  String template,
+  String samePath,
+  String origin,
+  String httpTarget,
+) =>
+    template
+        .replaceAll(
+            '{origin}', template.startsWith('http://') ? httpTarget : origin)
+        .replaceAll('{samePath}', samePath);
+
+/// Serves [c] through a MockClient. It has no wire to judge a request path
+/// on, no TLS and no redirect, so a case that needs one of them fails.
+_Served _serveThroughMock(Map<String, dynamic> c) {
+  final id = c['id'];
+  final given = (c['given'] as Map).cast<String, dynamic>();
+  final server = (c['server'] as Map).cast<String, dynamic>();
+  expect((c['expected'] as Map).containsKey('requestPath'), isFalse,
+      reason: "Case '$id': requestPath is judged on the wire only — "
+          'no raw-wire adapter for this case');
+  expect(server['redirect'] ?? given['originScheme'], isNull,
+      reason: "Case '$id': a redirect or an origin scheme is served on "
+          'loopback only — no adapter for this case');
+  http.BaseRequest? captured;
+  final (mock, timeout) = _mockTransport(
+    (server['behavior'] as String?) ?? 'respond',
+    server,
+    _resolveBody(server),
+    (req) => captured = req,
+  );
+  return (
+    baseUrl: (given['baseUrl'] as String?) ?? _defaultBaseUrl,
+    client: mock,
+    timeout: timeout,
+    close: () async {},
+    sent: () => _sentThroughMock(captured),
+  );
 }
 
 /// The fetcher's request budget for every behaviour but "timeout".
@@ -248,30 +310,35 @@ const Duration _standardTimeout = Duration(seconds: 30);
   }
 }
 
-/// The single request [raw] received, read from its bytes.
-SentRequest _sentOnWire(_RawWireServer raw) {
+/// The request [origin] received (the first one, when it was redirected),
+/// read from its bytes, and what reached the [httpTarget] of a redirect.
+SentRequest _sentOnWire(
+  LoopbackServer origin,
+  LoopbackServer? httpTarget, {
+  required bool redirectSent,
+}) {
   // A socket error before the request head leaves `heads` empty; this
   // check names the cause the length check below cannot.
-  expect(raw.errors, isEmpty,
+  expect(origin.errors, isEmpty,
       reason: 'raw test server: socket error(s) while serving the request');
-  expect(raw.heads, hasLength(1),
-      reason: 'Fetcher MUST issue exactly one HTTP request');
-  final head = raw.heads.single;
-  // The request target exactly as received: bytes between the first two
-  // spaces of the request line, decoded byte-per-char (latin1) so a
-  // non-ASCII byte on the wire can never compare equal to an ASCII
-  // expectation.
+  expect(origin.heads, httpTarget == null ? hasLength(1) : isNotEmpty,
+      reason: 'Fetcher MUST issue exactly one HTTP request to the origin, '
+          'plus the redirects it follows');
+  final head = origin.heads.first;
   final requestLine = latin1.decode(head.requestLine);
   final parts = requestLine.split(' ');
   expect(parts, hasLength(3), reason: 'request line: $requestLine');
   expect(parts[0], equals('GET'));
   expect(parts[2], equals('HTTP/1.1'));
-  final target = parts[1];
+  final target = head.target;
   final q = target.indexOf('?');
   return SentRequest(
     q < 0 ? target : target.substring(0, q),
     target,
     head.header('if-none-match'),
+    originScheme: origin.scheme,
+    redirectSent: redirectSent,
+    downgradeTargetRequests: httpTarget?.heads.length,
   );
 }
 
@@ -285,114 +352,4 @@ SentRequest _sentThroughMock(http.BaseRequest? captured) {
     req.url.hasQuery ? '${req.url.path}?${req.url.query}' : req.url.path,
     req.headers['If-None-Match'],
   );
-}
-
-/// One request head as received: the raw bytes up to (not including) the
-/// blank line that ends it.
-class _RawHead {
-  _RawHead(this.bytes);
-
-  final List<int> bytes;
-
-  /// The request line's bytes, up to the first CRLF.
-  List<int> get requestLine {
-    for (var i = 0; i + 1 < bytes.length; i++) {
-      if (bytes[i] == 0x0D && bytes[i + 1] == 0x0A) return bytes.sublist(0, i);
-    }
-    return bytes;
-  }
-
-  /// The value of header [name] (case-insensitive), or `null`.
-  String? header(String name) {
-    final lines = latin1.decode(bytes).split('\r\n').skip(1);
-    for (final line in lines) {
-      final colon = line.indexOf(':');
-      if (colon <= 0) continue;
-      if (line.substring(0, colon).trim().toLowerCase() == name) {
-        return line.substring(colon + 1).trim();
-      }
-    }
-    return null;
-  }
-}
-
-/// A raw HTTP/1.1 responder on a loopback TCP socket. It records each
-/// request head BYTE FOR BYTE as received — nothing parses or decodes the
-/// request target — and answers with the case's status, headers and body,
-/// then closes the connection.
-class _RawWireServer {
-  _RawWireServer._(this._socket, this._status, this._headers, this._body) {
-    _socket.listen(_serve, onError: (Object e) => errors.add(e));
-  }
-
-  static Future<_RawWireServer> start(
-    int status,
-    Map<String, dynamic> headers,
-    String? body,
-  ) async {
-    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    return _RawWireServer._(socket, status, headers, body);
-  }
-
-  final ServerSocket _socket;
-  final int _status;
-  final Map<String, dynamic> _headers;
-  final String? _body;
-  final List<_RawHead> heads = [];
-
-  /// Every error the listening or a client socket raised, kept so a
-  /// failure names its cause instead of only a missing request.
-  final List<Object> errors = [];
-
-  String get baseUrl => 'http://127.0.0.1:${_socket.port}';
-
-  void _serve(Socket client) {
-    final buffer = <int>[];
-    var answered = false;
-    client.listen(
-      (chunk) {
-        if (answered) return;
-        buffer.addAll(chunk);
-        final end = _endOfHead(buffer);
-        if (end < 0) return;
-        answered = true;
-        heads.add(_RawHead(buffer.sublist(0, end)));
-        _respond(client);
-      },
-      onError: (Object e) {
-        errors.add(e);
-        client.destroy();
-      },
-      cancelOnError: true,
-    );
-  }
-
-  Future<void> _respond(Socket client) async {
-    final noBody = _status == 304 || _status == 204;
-    final body = noBody ? const <int>[] : utf8.encode(_body ?? '');
-    final head = StringBuffer('HTTP/1.1 $_status Wire\r\n');
-    _headers.forEach((name, value) => head.write('$name: $value\r\n'));
-    if (!noBody) head.write('Content-Length: ${body.length}\r\n');
-    head.write('Connection: close\r\n\r\n');
-    client
-      ..add(utf8.encode(head.toString()))
-      ..add(body);
-    await client.flush();
-    await client.close();
-  }
-
-  /// Index of the CRLFCRLF ending the request head, or -1.
-  static int _endOfHead(List<int> b) {
-    for (var i = 0; i + 3 < b.length; i++) {
-      if (b[i] == 0x0D &&
-          b[i + 1] == 0x0A &&
-          b[i + 2] == 0x0D &&
-          b[i + 3] == 0x0A) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  Future<void> close() => _socket.close();
 }

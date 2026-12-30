@@ -70,6 +70,7 @@ final class WireCasesTests: XCTestCase {
         XCTAssertEqual(WireCaseAssertions.errorClass("HTTP 403"), "invalidSdkKey")
         XCTAssertEqual(WireCaseAssertions.errorClass("HTTP 503"), "fetchFailed")
         XCTAssertEqual(WireCaseAssertions.errorClass("connection_lost"), "fetchFailed")
+        XCTAssertEqual(WireCaseAssertions.errorClass("insecure_redirect"), "fetchFailed")
     }
 
     private func runWireCase(_ wireCase: WireCaseAssertions.WireCase) async throws {
@@ -79,55 +80,107 @@ final class WireCasesTests: XCTestCase {
             XCTFail("case \(id): unknown corpus field(s) \(unknown) — read them first")
             return
         }
+        WireMockURLProtocol.reset()
+        defer { WireMockURLProtocol.reset() }
+        guard try serve(wireCase) else { return }
+
+        let sdkKey = WireCaseAssertions.sdkKey(for: wireCase, default: Self.wireTestSdkKey)
         let given = WireCaseAssertions.given(wireCase)
+        // The SDK's own kind of session, so its real redirect delegate runs.
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WireMockURLProtocol.self]
+        config.timeoutIntervalForRequest = 10
+        let session = ConfigFetcher.makeSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let fetcher = ConfigFetcher(
+            sdkKey: sdkKey,
+            version: "0.0.0-wire-test",
+            baseURL: (given["baseUrl"] as? String) ?? "https://cdn.wire-test.confeature.io",
+            session: session,
+            logger: NoOpLogger()
+        )
+        let result = await fetcher.fetch(previousETag: WireCaseAssertions.previousETag(wireCase))
+        judge(wireCase, sdkKey: sdkKey, result: result)
+    }
+
+    /// Makes the mock answer as the case's `server` says; false, with a
+    /// failure recorded, when it cannot. The handler stashes each outbound
+    /// request, so the request side is judged on what was sent.
+    private func serve(_ wireCase: WireCaseAssertions.WireCase) throws -> Bool {
+        let id = WireCaseAssertions.id(wireCase)
         let server = WireCaseAssertions.server(wireCase)
         let behavior = (server["behavior"] as? String) ?? "respond"
         guard ["respond", "timeout", "close-mid-response"].contains(behavior) else {
             XCTFail("case \(id): unknown server.behavior \(behavior)")
-            return
+            return false
         }
-        let sdkKey = WireCaseAssertions.sdkKey(for: wireCase, default: Self.wireTestSdkKey)
-        let baseURL = (given["baseUrl"] as? String) ?? "https://cdn.wire-test.confeature.io"
-        let bodyData = try resolveBody(server: server)
-        let serverStatus = (server["status"] as? Int) ?? 0
-        let serverHeaders = (server["headers"] as? [String: String]) ?? [:]
-
-        // The handler stashes each outbound request, so the request side is
-        // judged on what was sent, and exactly one must have been.
-        WireMockURLProtocol.reset()
-        WireMockURLProtocol.handler = { request in
-            WireMockURLProtocol.capturedRequests.append(request)
-            return WireMockResponse(
-                statusCode: serverStatus,
-                headers: serverHeaders,
-                bodyData: bodyData,
-                behavior: behavior
-            )
+        let redirect = server["redirect"] as? [String: Any]
+        guard redirect == nil || behavior == "respond" else {
+            XCTFail("case \(id): server.redirect is defined only with behavior respond")
+            return false
         }
-        defer { WireMockURLProtocol.reset() }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WireMockURLProtocol.self]
-        let fetcher = ConfigFetcher(
-            sdkKey: sdkKey,
-            version: "0.0.0-wire-test",
-            baseURL: baseURL,
-            session: URLSession(configuration: config),
-            logger: NoOpLogger()
+        // A redirect's target gives this valid answer, so a fetcher that
+        // follows a downgrade succeeds there and fails the case.
+        let answer = WireMockResponse(
+            statusCode: (server["status"] as? Int) ?? 0,
+            headers: (server["headers"] as? [String: String]) ?? [:],
+            bodyData: try resolveBody(server: server),
+            behavior: behavior
         )
-        let result = await fetcher.fetch(previousETag: WireCaseAssertions.previousETag(wireCase))
+        WireMockURLProtocol.handler = { request in
+            let isFirst = WireMockURLProtocol.capturedRequests.isEmpty
+            WireMockURLProtocol.capturedRequests.append(request)
+            guard isFirst, let redirect else { return answer }
+            return Self.redirectResponse(redirect, to: request)
+        }
+        return true
+    }
 
+    /// The case's redirect as the answer to `request`: `{origin}` is the
+    /// request's own host, `{samePath}` its path and query. The mock serves
+    /// both schemes there, and a request to the http target is told by its
+    /// scheme.
+    private static func redirectResponse(
+        _ redirect: [String: Any], to request: URLRequest
+    ) -> WireMockResponse {
+        let sent = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        let query = sent?.percentEncodedQuery.map { "?\($0)" } ?? ""
+        let samePath = (sent?.percentEncodedPath ?? "") + query
+        let location = ((redirect["location"] as? String) ?? "")
+            .replacingOccurrences(of: "{origin}", with: sent?.host ?? "")
+            .replacingOccurrences(of: "{samePath}", with: samePath)
+        return WireMockResponse(
+            statusCode: (redirect["status"] as? Int) ?? 0,
+            headers: ["Location": location],
+            bodyData: nil,
+            behavior: "respond",
+            redirectTarget: URL(string: location)
+        )
+    }
+
+    /// Judges what the mock received and what the fetcher returned.
+    private func judge(
+        _ wireCase: WireCaseAssertions.WireCase, sdkKey: String, result: ConfigFetcher.FetchResult
+    ) {
+        let id = WireCaseAssertions.id(wireCase)
         let requests = WireMockURLProtocol.capturedRequests
-        guard requests.count == 1, let request = requests.first, let url = request.url else {
+        let isRedirect = WireCaseAssertions.server(wireCase)["redirect"] != nil
+        guard requests.count == 1 || isRedirect, let request = requests.first,
+            let url = request.url
+        else {
             XCTFail("case \(id): one fetch sent \(requests.count) requests, not exactly one")
             return
         }
+        let toHTTP = requests.filter { $0.url?.scheme?.lowercased() == "http" }.count
         let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
         WireCaseAssertions.assertWireCase(
             wireCase, sdkKey: sdkKey,
             sent: .init(
                 path: path, url: url.absoluteString,
-                ifNoneMatch: request.value(forHTTPHeaderField: "If-None-Match")),
+                ifNoneMatch: request.value(forHTTPHeaderField: "If-None-Match"),
+                originScheme: url.scheme,
+                redirectSent: WireMockURLProtocol.redirectsSent > 0,
+                downgradeTargetRequests: isRedirect ? toHTTP : nil),
             result: result)
         // The request this suite intercepted must go where the case's base
         // URL points. assertRequest checks `requestUrlPrefix` on the
@@ -166,6 +219,8 @@ private struct WireMockResponse {
     let bodyData: Data?
     /// `server.behavior`: `respond`, `timeout` or `close-mid-response`.
     let behavior: String
+    /// When set, the answer is a redirect to this URL.
+    var redirectTarget: URL?
 }
 
 /// File-local URLProtocol mock. Kept private + uniquely named so it
@@ -173,13 +228,16 @@ private struct WireMockResponse {
 /// a separate type registered against a separate
 /// `URLSessionConfiguration`. The handler + capturedRequests are reset
 /// between cases via `WireMockURLProtocol.reset()` in `runWireCase`.
-private final class WireMockURLProtocol: URLProtocol {
+private final class WireMockURLProtocol: RedirectingURLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) -> WireMockResponse)?
     nonisolated(unsafe) static var capturedRequests: [URLRequest] = []
+    /// How many redirects were really served.
+    nonisolated(unsafe) static var redirectsSent = 0
 
     static func reset() {
         handler = nil
         capturedRequests = []
+        redirectsSent = 0
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -209,6 +267,11 @@ private final class WireMockURLProtocol: URLProtocol {
             httpVersion: "HTTP/1.1",
             headerFields: response.headers
         )!
+        if let target = response.redirectTarget {
+            Self.redirectsSent += 1
+            serveRedirect(to: target, response: httpResponse)
+            return
+        }
         client?.urlProtocol(self, didReceive: httpResponse, cacheStoragePolicy: .notAllowed)
         if response.behavior == "close-mid-response" {
             let body = response.bodyData ?? Data()
@@ -229,9 +292,5 @@ private final class WireMockURLProtocol: URLProtocol {
         NSError(
             domain: NSURLErrorDomain, code: code,
             userInfo: [NSURLErrorFailingURLErrorKey: request.url as Any])
-    }
-
-    override func stopLoading() {
-        // No-op — the synchronous handler is already done.
     }
 }

@@ -21,6 +21,9 @@ import FoundationNetworking
 /// errors (`NSURLErrorFailingURLErrorKey`, `localizedDescription`).
 /// No error text is ever passed on: a failure is reduced to a FIXED,
 /// key-free reason code by ``classify(error:)``.
+///
+/// SECURITY: for the same reason, after an `https` request a redirect to
+/// any other scheme is refused, on every hop, by ``RedirectGuard``.
 struct ConfigFetcher: Sendable {
     /// Production CDN base URL.
     static let defaultBaseURL = "https://cdn.confeature.io"
@@ -31,6 +34,9 @@ struct ConfigFetcher: Sendable {
     let baseURL: String
     let userAgent: String
     let session: URLSession
+    /// Set when this fetcher made ``session``; the host app's own session is
+    /// never invalidated.
+    private let ownedSession: OwnedSession?
     let logger: Logger
     let sdkKey: String
 
@@ -38,8 +44,9 @@ struct ConfigFetcher: Sendable {
     ///
     /// - `baseURL` empty → ``defaultBaseURL``.
     /// - `timeout` `<= 0` → ``defaultTimeout``.
-    /// - `session` `nil` → fresh `URLSession(configuration: .ephemeral)`
-    ///   with the resolved timeout.
+    /// - `session` `nil` → a fresh ephemeral session with the resolved
+    ///   timeout, from ``makeSession(configuration:)``. A given session
+    ///   keeps its own redirect policy.
     init(
         sdkKey: String,
         version: String,
@@ -58,15 +65,23 @@ struct ConfigFetcher: Sendable {
         self.userAgent = "confeature-swift-sdk/\(version)"
         if let session {
             self.session = session
+            self.ownedSession = nil
         } else {
             let config = URLSessionConfiguration.ephemeral
             let resolvedTimeout = timeout > 0 ? timeout : Self.defaultTimeout
             config.timeoutIntervalForRequest = resolvedTimeout
             config.timeoutIntervalForResource = resolvedTimeout
-            self.session = URLSession(configuration: config)
+            let owned = OwnedSession(Self.makeSession(configuration: config))
+            self.session = owned.session
+            self.ownedSession = owned
         }
         self.logger = logger
         self.sdkKey = sdkKey
+    }
+
+    /// A session that refuses a redirect from `https` to another scheme.
+    static func makeSession(configuration: URLSessionConfiguration) -> URLSession {
+        URLSession(configuration: configuration, delegate: RedirectGuard(), delegateQueue: nil)
     }
 
     /// What ``target`` resolves to: the URL to request, or why there
@@ -177,13 +192,7 @@ struct ConfigFetcher: Sendable {
         case .invalidBaseURL:
             return fail("invalid_request")
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let previousETag, !previousETag.isEmpty {
-            request.setValue(previousETag, forHTTPHeaderField: "If-None-Match")
-        }
+        let request = makeRequest(url: url, previousETag: previousETag)
 
         let raw: (Data, URLResponse)
         do {
@@ -199,6 +208,9 @@ struct ConfigFetcher: Sendable {
             )
             return FetchResult(
                 status: .failed, body: nil, etag: nil, error: "NON_HTTP_RESPONSE")
+        }
+        if Self.isInsecureRedirect(httpResponse, answering: url) {
+            return fail("insecure_redirect")
         }
 
         let etag =
@@ -250,6 +262,44 @@ struct ConfigFetcher: Sendable {
         return FetchResult(status: .fetched, body: body, etag: etag, error: nil)
     }
 
+    private func makeRequest(url: URL, previousETag: String?) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let previousETag, !previousETag.isEmpty {
+            request.setValue(previousETag, forHTTPHeaderField: "If-None-Match")
+        }
+        return request
+    }
+
+    /// Whether going from `from` to `to` leaves `https`. Schemes are
+    /// compared in lower case.
+    static func leavesHTTPS(from: URL?, to: URL?) -> Bool {
+        isHTTPS(from) && !isHTTPS(to)
+    }
+
+    private static func isHTTPS(_ url: URL?) -> Bool {
+        url?.scheme?.lowercased() == "https"
+    }
+
+    /// Whether `response`, the final answer to a request for `requested`,
+    /// ends a redirect chain that leaves `https`: a redirect that was not
+    /// followed, or an answer that a session which followed one received
+    /// from another scheme.
+    private static func isInsecureRedirect(
+        _ response: HTTPURLResponse, answering requested: URL
+    ) -> Bool {
+        if leavesHTTPS(from: requested, to: response.url) {
+            return true
+        }
+        guard [301, 302, 303, 307, 308].contains(response.statusCode),
+            let location = response.value(forHTTPHeaderField: "Location"),
+            let target = URL(string: location, relativeTo: response.url)
+        else { return false }
+        return leavesHTTPS(from: response.url, to: target.absoluteURL)
+    }
+
     /// Logs a fixed reason code and returns it as a failed result.
     private func fail(_ reason: String) -> FetchResult {
         logger.error(
@@ -280,6 +330,7 @@ struct ConfigFetcher: Sendable {
         case "NON_UTF8_BODY", "MALFORMED_JSON": return .invalidHttpResponseContent
         case "NON_HTTP_RESPONSE": return .unexpectedHttpResponse
         case "invalid_request", nil: return .unexpectedError
+        case "insecure_redirect": return .httpRequestFailure
         case let r? where r.hasPrefix("HTTP "): return .unexpectedHttpResponse
         default: return .httpRequestFailure
         }
@@ -301,5 +352,35 @@ struct ConfigFetcher: Sendable {
         case NSURLErrorHTTPTooManyRedirects: return "too_many_redirects"
         default: return "url_error_\(ns.code)"
         }
+    }
+}
+
+/// Invalidates the session the SDK made once the last copy of its fetcher is
+/// gone: a session with a delegate is never freed before that. A task still
+/// running then finishes first.
+private final class OwnedSession: Sendable {
+    let session: URLSession
+
+    init(_ session: URLSession) {
+        self.session = session
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+}
+
+/// The redirect policy of the session the SDK makes. It answers a redirect
+/// that leaves `https` with nil, so URLSession never sends that request and
+/// returns the redirect itself. Any other redirect is followed, up to
+/// URLSession's own limit.
+final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let refused = ConfigFetcher.leavesHTTPS(from: response.url, to: request.url)
+        completionHandler(refused ? nil : request)
     }
 }

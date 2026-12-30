@@ -112,6 +112,15 @@ final class ForceRefreshResultTests: XCTestCase {
         assertFailure(result, .httpRequestFailure)
     }
 
+    func testARefusedRedirectIsAnHttpRequestFailure() async {
+        let result = await refresh { _ in
+            MockResponse(
+                statusCode: 302, headers: ["Location": "http://plain.example/c"], body: "")
+        }
+        assertFailure(result, .httpRequestFailure)
+        XCTAssertEqual(result.errorMessage, "Config fetch failed: insecure_redirect")
+    }
+
     func testATimeoutIsAnHttpRequestTimeout() async {
         let result = await refresh { _ in
             MockResponse(

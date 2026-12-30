@@ -139,10 +139,6 @@ class ConfeatureSnapshot {
   /// and sorted alphabetically.
   List<String> getAllKeys() {
     final keys = <String>{};
-    // Local copies sidestep the field-promotion limitation (Dart 3.2+
-    // field promotion would let us use _config / _flagOverrides
-    // directly; we keep the local-copy pattern so the SDK floor can
-    // remain at ^3.0.0).
     final config = _config;
     if (config != null) {
       final settings = config['f'];
