@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+
 plugins {
     id("com.android.library") version "8.5.2"
     id("org.jetbrains.kotlin.android") version "1.9.25"
@@ -76,6 +78,8 @@ android {
                 it.useJUnitPlatform()
                 it.testLogging {
                     events("passed", "skipped", "failed")
+                    // The log of a failed test states what failed, not only where.
+                    exceptionFormat = TestExceptionFormat.FULL
                 }
                 // Surface the cross-language fixtures directory so tests
                 // can locate packages/test-fixtures-sdk-parity/fixtures/
@@ -111,6 +115,8 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
     testImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    // Certificates for the tests that need an https origin.
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     // Spec 069 US3 — the official ConfigCat Android SDK is the conformance
     // reference for ApiSurfaceConformanceTest (reflection over class metadata
     // only — no network, no Android-framework-dependent instantiation).

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 package io.confeature.android
 
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
@@ -68,6 +70,33 @@ class ConfeatureClientTest {
             assertThat(client.forceRefresh()).isTrue
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun forceRefresh_thatFails_keepsTheCachedConfig() {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setBody(
+                """{"p":{"s":"v1"},"f":{"flag":{"t":0,"v":{"b":true},"i":"v","r":[]}},"s":[]}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.start()
+        val client = ConfeatureClient.builder(VALID_KEY)
+            .pollingMode(PollingMode.manualPoll())
+            .cacheDirectory(":memory:")
+            .baseUrl(server.url("/").toString())
+            .build()
+        try {
+            assertThat(client.getValue("flag", false, null)).isEqualTo(false)
+            assertThat(client.forceRefresh()).isTrue
+            assertThat(client.forceRefresh()).isFalse
+            assertThat(server.requestCount).isEqualTo(2)
+            assertThat(client.getValue("flag", false, null)).isEqualTo(true)
+        } finally {
+            client.close()
+            server.shutdown()
         }
     }
 

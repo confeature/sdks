@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+
 plugins {
     `java-library`
     `maven-publish`
@@ -31,11 +33,12 @@ dependencies {
     // Jackson Databind for parsing config_v6.json bodies.
     implementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")
 
-    // Test scope: JUnit Jupiter + AssertJ + MockWebServer.
+    // Test scope: JUnit Jupiter + AssertJ + MockWebServer, with okhttp-tls for its test certificates.
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation("org.junit.jupiter:junit-jupiter-params:5.10.3")
     testImplementation("org.assertj:assertj-core:3.26.3")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
 
     // Spec 069 US3 — the official ConfigCat Java SDK is the conformance reference
     // for ApiSurfaceConformanceTest (reflection only, no network). Pinned per
@@ -49,6 +52,8 @@ tasks.named<Test>("test") {
     useJUnitPlatform()
     testLogging {
         events("passed", "skipped", "failed")
+        // The log of a failed test states what failed, not only where.
+        exceptionFormat = TestExceptionFormat.FULL
     }
     // Surface the cross-language fixtures directory so tests can locate
     // packages/test-fixtures-sdk-parity/fixtures/ even when Gradle's

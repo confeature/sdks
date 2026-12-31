@@ -6,8 +6,8 @@
  * The config URL holds the SDK key, so a redirect that downgrades an `https`
  * request to `http` would send the key in clear text. Left to itself, every
  * server runtime's `fetch` (undici, bun, deno, workerd) follows such a hop;
- * only a secure-context browser refuses it (mixed-content blocking). So the
- * SDK picks the redirect mode per runtime and, where the runtime would
+ * only a browser on an `https` page refuses it (mixed-content blocking). So
+ * the SDK picks the redirect mode per runtime and, where the runtime would
  * follow, walks the hops itself.
  *
  * Shared by `HttpConfigFetcher` here (browser, bun, deno, cloudflare-worker,
@@ -20,9 +20,11 @@ export const MAX_REDIRECTS = 10;
 /**
  * How a runtime is redirected:
  *  - `server`           — node, bun, deno, workerd: `"manual"` + the SDK's own hop loop;
- *  - `secure-browser`   — `"follow"`: the platform's mixed-content blocking turns
- *                         a downgrade into a network error;
- *  - `insecure-browser` — `"manual"`: the browser hides the `Location`
+ *  - `secure-browser`   — `"follow"`, on an `https` page: the browser's
+ *                         mixed-content blocking turns a downgrade into a
+ *                         network error;
+ *  - `insecure-browser` — `"manual"`, on any other page: nothing there blocks a
+ *                         downgrade, and the browser hides the `Location`
  *                         (`opaqueredirect`), so every redirect is refused.
  */
 export type RedirectRuntime = "server" | "secure-browser" | "insecure-browser";
@@ -33,12 +35,18 @@ export type RedirectRuntime = "server" | "secure-browser" | "insecure-browser";
  * workerd do not. Anything that is not a boolean is a server runtime — the
  * branch that walks the hops itself, so a wrong guess never follows a
  * downgrade.
+ *
+ * The value of `isSecureContext` does not tell whether `http` is blocked: it is
+ * also true on `http://localhost` and `file://` pages, where it is not. Only
+ * the page's own scheme does.
  */
 export function redirectRuntime(scope: object = globalThis): RedirectRuntime {
-  const secure = "isSecureContext" in scope ? scope.isSecureContext : undefined;
-  if (secure === true) return "secure-browser";
-  if (secure === false) return "insecure-browser";
-  return "server";
+  const { isSecureContext, location } = scope as {
+    isSecureContext?: unknown;
+    location?: { protocol?: unknown };
+  };
+  if (typeof isSecureContext !== "boolean") return "server";
+  return location?.protocol === "https:" ? "secure-browser" : "insecure-browser";
 }
 
 /**

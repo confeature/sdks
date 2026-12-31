@@ -13,11 +13,16 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.SendCountExceedException
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.URLBuilder
+import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.parseUrl
+import io.ktor.http.takeFrom
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -43,6 +48,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * - A base URL that is not an absolute `http(s)://host` URL is refused up front with the fixed
  *   [INVALID_REQUEST] code — Ktor would otherwise resolve a scheme-less base against its default
  *   `http://localhost` and send the keyed request there.
+ * - With an https base URL, no redirect to http is followed, on any hop: it would send the key in
+ *   clear text. Ktor's `HttpRedirect` plugin refuses it, reported here as `insecure_redirect`.
  * - Cancellation is never swallowed: when the calling coroutine is cancelled, [fetch] rethrows its
  *   cancellation (structured concurrency) instead of reporting a failed fetch.
  *
@@ -113,6 +120,9 @@ public class ConfigFetcher(
 
         /** Fixed reason: the redirect chain exceeded Ktor's send limit. */
         public const val TOO_MANY_REDIRECTS: String = "too_many_redirects"
+
+        /** Fixed reason: a redirect that would send the keyed URL over http; it was not followed. */
+        internal const val INSECURE_REDIRECT: String = "insecure_redirect"
 
         /** Fixed reason: any other transport failure before a response arrived. */
         public const val NETWORK_ERROR: String = "network_error"
@@ -247,7 +257,7 @@ public class ConfigFetcher(
                 }
             }
             else -> {
-                val reason = "HTTP ${resp.status.value}"
+                val reason = if (isInsecureRedirect(resp)) INSECURE_REDIRECT else "HTTP ${resp.status.value}"
                 diagnostics?.error(
                     "ConfigFetcher: fetch failed. sdkKey=" +
                         "${SdkKey.redact(sdkKey)} reason=$reason",
@@ -329,6 +339,19 @@ internal fun isUsableBaseUrl(baseUrl: String): Boolean {
     return parsed.protocol.name == scheme && parsed.host.isNotEmpty()
 }
 
+/**
+ * Whether [resp] is a redirect, left unfollowed, from https to a target that is not https. Status 0
+ * is a redirect whose target the browser hides: nothing shows it is safe, so it counts as one.
+ */
+private fun isInsecureRedirect(resp: HttpResponse): Boolean {
+    if (resp.status.value == HIDDEN_REDIRECT_STATUS) return true
+    val location = resp.headers[HttpHeaders.Location]
+    if (location == null || resp.status.value !in REDIRECT_STATUSES) return false
+    val requested = resp.request.url
+    return requested.protocol == URLProtocol.HTTPS &&
+        URLBuilder(requested).takeFrom(location).protocol != URLProtocol.HTTPS
+}
+
 /** Ktor's [parseUrl], with any parser error (whose message quotes the URL) reduced to `null`. */
 private fun parseUrlOrNull(url: String): Url? = try {
     parseUrl(url)
@@ -336,6 +359,8 @@ private fun parseUrlOrNull(url: String): Url? = try {
     null
 }
 
+private const val HIDDEN_REDIRECT_STATUS = 0
+private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 private const val SCHEME_SEPARATOR = "://"
 private const val HEX_DIGITS = "0123456789ABCDEF"
 private const val SEGMENT_SAFE = "-_.~\$&+=:@"
