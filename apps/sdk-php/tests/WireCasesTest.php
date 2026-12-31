@@ -18,6 +18,7 @@ use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Psr7\Utils;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\RequestInterface;
 use Psr\Log\NullLogger;
 
 /**
@@ -57,14 +58,18 @@ final class WireCasesTest extends TestCase
 {
     use WireCaseAssertions;
 
-    private const DEFAULT_BASE_URL = 'https://cdn.example.test';
+    private const ORIGIN_HOST = 'cdn.example.test';
 
     /** @var list<array<string, mixed>> Mutated by Guzzle's history middleware. */
     private array $history = [];
 
+    /** Whether the transport answered the case's redirect. */
+    private bool $redirectSent = false;
+
     protected function setUp(): void
     {
         $this->history = [];
+        $this->redirectSent = false;
     }
 
     /**
@@ -103,50 +108,22 @@ final class WireCasesTest extends TestCase
     #[DataProvider('wireCases')]
     public function testWireCase(array $case): void
     {
-        /** @var array<string, mixed> $given */
-        $given = $case['given'];
-        /** @var array<string, mixed> $server */
-        $server = $case['server'];
-        /** @var array<string, mixed> $expected */
-        $expected = $case['expected'];
-
-        // Build the queued transport item for this case. `server.behavior`
-        // (#490) selects how the mock transport acts:
-        //   - "respond" (default/absent) — deliver status + headers + body.
-        //   - "timeout"                   — raise a Guzzle ConnectException
-        //                                   carrying a cURL timeout message,
-        //                                   exactly as Guzzle surfaces a
-        //                                   request that exceeds the SDK's
-        //                                   configured timeout → timeout class.
-        //   - "close-mid-response"        — deliver a 200 whose body stream
-        //                                   throws mid-read (a dropped socket /
-        //                                   truncated body) → the fetcher's
-        //                                   read-then-parse split classifies
-        //                                   this as fetchFailed, NOT parseFailed.
-        // An unrecognised value FAILS the case loudly — it MUST NEVER fall
-        // through to the respond path.
         self::assertKnownWireFields($case);
 
-        $behavior = $server['behavior'] ?? 'respond';
-        $queued = self::buildTransportItem((string) $behavior, $server);
-
-        $baseUrl = $given['baseUrl'] ?? self::DEFAULT_BASE_URL;
-        $sdkKey = $given['sdkKey'] ?? WorkspaceRoot::SAMPLE_SDK_KEY;
-        self::assertIsString($baseUrl);
+        $sdkKey = $case['given']['sdkKey'] ?? WorkspaceRoot::SAMPLE_SDK_KEY;
         self::assertIsString($sdkKey);
-        $fetcher = $this->buildFetcher([$queued], $baseUrl, $sdkKey);
+        $fetcher = $this->buildFetcher($this->buildTransportQueue($case), self::originBaseUrl($case), $sdkKey);
 
         /** @var string|null $prevEtag */
-        $prevEtag = $given['previousEtag'] ?? null;
+        $prevEtag = $case['given']['previousEtag'] ?? null;
         $result = $fetcher->fetch($prevEtag);
         $fetcher->close();
 
         // ---- Request-side assertions ------------------------------------
-        self::assertCount(
-            1,
-            $this->history,
-            'Fetcher MUST issue exactly one HTTP request per fetch',
-        );
+        self::assertNotEmpty($this->history, 'the origin received no request');
+        if (!isset($case['server']['redirect'])) {
+            self::assertCount(1, $this->history, 'Fetcher MUST issue exactly one HTTP request per fetch');
+        }
         /** @var Request $request */
         $request = $this->history[0]['request'];
 
@@ -161,11 +138,76 @@ final class WireCasesTest extends TestCase
             $request->hasHeader('If-None-Match') ? $request->getHeaderLine('If-None-Match') : null,
             $sdkKey,
         );
-
+        $downgradeRequests = $this->redirectSent ? $this->countDowngradeRequests() : null;
+        self::assertWireRedirect($case, $uri->getScheme(), $downgradeRequests);
         self::assertWireOutcome($case, $result);
+        self::assertWireFailureReason($case, $result, $sdkKey);
     }
 
     // ----- helpers --------------------------------------------------------
+
+    /**
+     * The base URL of a case: the one it pins, else the suite's host on the
+     * scheme the case asks for.
+     *
+     * @param array<string, mixed> $case
+     */
+    private static function originBaseUrl(array $case): string
+    {
+        $scheme = $case['given']['originScheme'] ?? 'https';
+        self::assertContains($scheme, ['http', 'https'], 'wire-cases: unsupported given.originScheme');
+        $baseUrl = $case['given']['baseUrl'] ?? $scheme . '://' . self::ORIGIN_HOST;
+        self::assertIsString($baseUrl);
+
+        return $baseUrl;
+    }
+
+    /**
+     * What the transport answers, in order. Guzzle's real redirect
+     * middleware sits above it, so the second item goes to whichever target
+     * Guzzle requests. That answer is valid over http too: a fetcher that
+     * follows a downgrade succeeds here, and fails the case.
+     *
+     * @param array<string, mixed> $case
+     *
+     * @return list<Response|\Throwable|\Closure(RequestInterface): Response>
+     */
+    private function buildTransportQueue(array $case): array
+    {
+        /** @var array<string, mixed> $server */
+        $server = $case['server'];
+        $behavior = (string) ($server['behavior'] ?? 'respond');
+        $answer = self::buildTransportItem($behavior, $server);
+        $redirect = $server['redirect'] ?? null;
+        if ($redirect === null) {
+            return [$answer];
+        }
+        self::assertIsArray($redirect);
+        self::assertSame('respond', $behavior, 'server.redirect is defined only with behavior respond');
+
+        return [
+            function (RequestInterface $request) use ($redirect): Response {
+                $this->redirectSent = true;
+
+                return new Response((int) $redirect['status'], ['Location' => strtr((string) $redirect['location'], [
+                    '{origin}' => $request->getUri()->getAuthority(),
+                    '{samePath}' => $request->getRequestTarget(),
+                ])]);
+            },
+            $answer,
+        ];
+    }
+
+    /**
+     * How many requests reached the transport over http.
+     */
+    private function countDowngradeRequests(): int
+    {
+        return \count(array_filter(
+            $this->history,
+            static fn (array $entry): bool => $entry['request']->getUri()->getScheme() === 'http',
+        ));
+    }
 
     /**
      * Translate a corpus `server.behavior` discriminator into the item
@@ -235,7 +277,7 @@ final class WireCasesTest extends TestCase
     }
 
     /**
-     * @param list<Response|\Throwable> $responses
+     * @param list<Response|\Throwable|\Closure(RequestInterface): Response> $responses
      */
     private function buildFetcher(array $responses, string $baseUrl, string $sdkKey): ConfigFetcher
     {

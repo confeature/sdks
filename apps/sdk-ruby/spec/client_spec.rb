@@ -125,6 +125,26 @@ RSpec.describe Confeature::Client do
     end
   end
 
+  # A refresh that fails reports the failure, and flags keep the value of the
+  # last config that was fetched.
+  it "keeps the cached config after a failed fetch", :aggregate_failures do
+    config = { "f" => { "k" => { "t" => 0, "v" => { "b" => true } } } }
+    stub = stub_request(:get, %r{\Ahttps://cdn\.example\.test/})
+           .to_return({ status: 200, body: JSON.generate(config) }, { status: 500 })
+    client = described_class.new(
+      sdk_key: SpecHelpers::SAMPLE_SDK_KEY, base_url: "https://cdn.example.test",
+      polling_mode: Confeature::PollingMode.manual_poll, cache_directory: :memory, logger: silent_logger
+    )
+
+    expect(client.get_value("k", false)).to be(false), "the flag is true before any fetch"
+    expect(client.force_refresh.success).to be(true)
+    expect(client.force_refresh.success).to be(false)
+    expect(stub).to have_been_requested.twice
+    expect(client.get_value("k", false)).to be(true), "the flag lost its cached value"
+  ensure
+    client&.close
+  end
+
   describe "#snapshot" do
     it "returns a snapshot that resolves overrides" do
       client = described_class.new(

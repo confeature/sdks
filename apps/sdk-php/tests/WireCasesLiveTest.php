@@ -107,16 +107,9 @@ final class WireCasesLiveTest extends TestCase
         self::assertIsArray($case, "{$caseId} is not a corpus case");
         self::assertKnownWireFields($case);
 
-        $timeoutSeconds = 10.0;
-        $holdMs = null;
-        if (($case['server']['behavior'] ?? 'respond') === 'timeout') {
-            // The SDK's deadline is derived from the harness's hold (#783 A8).
-            $faults = self::state()['faults'] ?? [];
-            $fault = \is_array($faults) ? ($faults[$caseId] ?? null) : null;
-            $holdMs = \is_array($fault) && is_numeric($fault['ms'] ?? null) ? (float) $fault['ms'] : null;
-            self::assertNotNull($holdMs, "{$caseId} is seeded without a timeout fault");
-            $timeoutSeconds = $holdMs / 4 / 1000;
-        }
+        $holdMs = ($case['server']['behavior'] ?? 'respond') === 'timeout' ? self::holdMs($caseId) : null;
+        // The SDK's deadline is derived from the harness's hold (#783 A8).
+        $timeoutSeconds = $holdMs === null ? 10.0 : $holdMs / 4 / 1000;
 
         // The harness seeds each case under its id; a case that pins
         // given.sdkKey is configured with that key instead (#803 FR-003).
@@ -151,7 +144,9 @@ final class WireCasesLiveTest extends TestCase
         self::assertIsString($url);
         self::assertTrue($ifNoneMatch === null || \is_string($ifNoneMatch));
         self::assertWireRequest($case, (string) parse_url($url, PHP_URL_PATH), $url, $ifNoneMatch, $sdkKey);
+        self::assertWireRedirect($case, (string) parse_url(self::harnessUrl(), PHP_URL_SCHEME), null);
         self::assertWireOutcome($case, $result);
+        self::assertWireFailureReason($case, $result, $sdkKey);
     }
 
     /**
@@ -171,6 +166,17 @@ final class WireCasesLiveTest extends TestCase
         $fetcher->close();
         self::assertSame('failed', $result->status);
         self::assertSame('invalidSdkKey', self::mapErrorToClass($result->error), (string) $result->error);
+    }
+
+    /** How long the harness holds the answer of a timeout case. */
+    private static function holdMs(string $caseId): float
+    {
+        $faults = self::state()['faults'] ?? [];
+        $fault = \is_array($faults) ? ($faults[$caseId] ?? null) : null;
+        $ms = \is_array($fault) ? ($fault['ms'] ?? null) : null;
+        self::assertIsNumeric($ms, "{$caseId} is seeded without a timeout fault");
+
+        return (float) $ms;
     }
 
     private static function live(): bool

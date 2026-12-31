@@ -383,6 +383,110 @@ final class ConfigFetcherTest extends TestCase
         }
     }
 
+    /**
+     * Chains of redirects that leave https: the base URL, then the URL of
+     * each redirect without its keyed path. Only the last one is not https.
+     *
+     * @return iterable<string, array{0: string, 1: list<string>}>
+     */
+    public static function downgrades(): iterable
+    {
+        yield 'first hop' => ['https://cdn.example.test', ['http://cdn.example.test']];
+        yield 'https then https then http' => [
+            'https://cdn.example.test',
+            ['https://other.example.test', 'http://other.example.test'],
+        ];
+        yield 'upper-case target scheme' => ['https://cdn.example.test', ['HTTP://cdn.example.test']];
+        yield 'upper-case base scheme' => ['HTTPS://cdn.example.test', ['http://cdn.example.test']];
+        yield 'a target that reads like a timeout' => ['https://cdn.example.test', ['http://timeout.example.test']];
+    }
+
+    /**
+     * After an https request, a redirect to http is never sent, whichever
+     * hop it comes on and however its scheme is written.
+     *
+     * @param list<string> $hops
+     */
+    #[DataProvider('downgrades')]
+    public function testARedirectFromHttpsToHttpIsRefused(string $baseUrl, array $hops): void
+    {
+        foreach ([WorkspaceRoot::SAMPLE_SDK_KEY, WorkspaceRoot::SAMPLE_CONFIGCAT_SHAPED_SDK_KEY] as $key) {
+            $this->history = [];
+            $logger = self::capturingLogger();
+            $responses = array_map(static fn (string $hop): Response => new Response(302, [
+                'Location' => (string) ConfigFetcher::buildConfigUrl($hop, $key),
+            ]), $hops);
+            // A valid answer: a fetcher that follows the downgrade succeeds.
+            $responses[] = new Response(200, [], '{"f":{}}');
+            $result = $this->buildFetcher($logger, $responses, $baseUrl, $key)->fetch();
+
+            self::assertSame(
+                array_fill(0, \count($hops), 'https'),
+                array_map(static fn (array $e): string => self::recordedRequest($e)->getUri()->getScheme(), $this->history),
+                'only the https requests may be sent',
+            );
+            self::assertSame(FetchResult::STATUS_FAILED, $result->status);
+            self::assertSame(ConfigFetcher::REASON_INSECURE_REDIRECT, $result->error);
+            self::assertCount(1, $logger->records, 'one log line');
+            $output = implode("\n", $logger->texts());
+            self::assertStringContainsString('reason=insecure_redirect', $output);
+            foreach (['://', 'example.test', ...\array_slice(explode('/', $key), -2)] as $secret) {
+                self::assertStringNotContainsString($secret, $output, 'the log line carries the key or a URL');
+            }
+        }
+    }
+
+    /**
+     * A redirect to another https host is followed, without a `Referer` that
+     * would name the keyed URL. So is one between http URLs: an http base
+     * URL is the host's own choice.
+     */
+    #[DataProvider('followedRedirects')]
+    public function testARedirectThatDoesNotLeaveHttpsIsFollowed(string $baseUrl, string $target): void
+    {
+        $fetcher = $this->buildFetcher(self::capturingLogger(), [
+            new Response(301, ['Location' => $target]),
+            new Response(200, ['ETag' => '"moved"'], '{"f":{}}'),
+        ], $baseUrl);
+
+        $result = $fetcher->fetch('"v1"');
+
+        self::assertSame(FetchResult::STATUS_FETCHED, $result->status);
+        self::assertSame('"moved"', $result->etag);
+        self::assertCount(2, $this->history);
+        $second = self::recordedRequest($this->history[1]);
+        self::assertSame($target, (string) $second->getUri());
+        self::assertSame('"v1"', $second->getHeaderLine('If-None-Match'));
+        self::assertFalse($second->hasHeader('Referer'));
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: string}>
+     */
+    public static function followedRedirects(): iterable
+    {
+        yield 'https to https' => ['https://cdn.example.test', 'https://other.example.test/moved'];
+        yield 'http to http' => ['http://cdn.example.test', 'http://other.example.test/moved'];
+        yield 'http to https' => ['http://cdn.example.test', 'https://other.example.test/moved'];
+    }
+
+    public function testAClientThatFollowsNoRedirectKeepsFollowingNone(): void
+    {
+        $stack = HandlerStack::create(new MockHandler([
+            new Response(302, ['Location' => 'https://other.example.test/moved']),
+            new Response(200, [], '{"f":{}}'),
+        ]));
+        $stack->push(Middleware::history($this->history));
+        $fetcher = new ConfigFetcher(
+            sdkKey: WorkspaceRoot::SAMPLE_SDK_KEY,
+            version: Version::SDK,
+            httpClient: new GuzzleClient(['handler' => $stack, 'allow_redirects' => false]),
+        );
+
+        self::assertSame('HTTP 302', $fetcher->fetch()->error);
+        self::assertCount(1, $this->history);
+    }
+
     public function testFailureWithConfigCatShapedKeyNeverLogsEitherSecretSegment(): void
     {
         $key = WorkspaceRoot::SAMPLE_CONFIGCAT_SHAPED_SDK_KEY;

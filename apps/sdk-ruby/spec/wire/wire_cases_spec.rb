@@ -27,12 +27,12 @@
 # suite) + spec 112.
 
 require "json"
-require "io/wait"
-require "socket"
 
+require_relative "../loopback_server"
 require_relative "wire_case_assertions"
 
 RSpec.describe "wire-cases.json contract (Ruby)" do
+  include LoopbackServer::Examples
   include WireCaseAssertions
 
   WIRE_SDK_KEY = SpecHelpers::SAMPLE_SDK_KEY
@@ -77,7 +77,7 @@ RSpec.describe "wire-cases.json contract (Ruby)" do
       version: "0.0.0-wire-test",
       logger: SpecHelpers::SilentLogger.new,
       base_url: base_url,
-      request_timeout_seconds: 1.0
+      request_timeout_seconds: 5.0
     )
   end
 
@@ -110,74 +110,45 @@ RSpec.describe "wire-cases.json contract (Ruby)" do
     sent_targets
   end
 
-  # The request Net::HTTP actually writes on the socket, as raw bytes. A
-  # one-shot TCP listener on 127.0.0.1 reads the request line and headers
-  # (WebMock lets this one localhost round-trip through), then answers
-  # with the case's OWN `server` status, headers and body — so a 404, a
-  # 304 or an ETag rotation travels a real socket and a real Net::HTTP
-  # response parse, not a WebMock stub. The request line is the
-  # byte-for-byte proof that Net::HTTP neither re-encodes nor normalises
-  # the path the fetcher built.
+  # The case ON THE WIRE: a real Net::HTTP talks to a server on 127.0.0.1
+  # that answers with the case's OWN `server` status, headers and body, so a
+  # 404, a 304, an ETag rotation or a redirect travels a real socket (over
+  # TLS when the case asks for an https origin) and a real Net::HTTP response
+  # parse, not a WebMock stub.
   #
-  # Fails closed, never hangs: when the fetcher sends no request (it
-  # refused the URL), the listener gives up after RAW_WAIT_SECONDS and
-  # the recorded request is nil.
-  RAW_WAIT_SECONDS = 5
+  # The http target of a redirect gives the case's valid answer, so a fetcher
+  # that follows a downgrade succeeds there and fails the case. Its request
+  # count is nil until the origin has sent the redirect.
+  def round_trip(wire_case)
+    redirect_sent = false
+    answer = wire_answer(wire_case["server"])
+    http_target = LoopbackServer.new("http") { answer }
+    origin = LoopbackServer.new(wire_case["given"]["originScheme"] || "http") do |request|
+      redirect = wire_case["server"]["redirect"]
+      next answer if redirect.nil? || redirect_sent
 
-  # The listener frames the response itself: it owns these two headers.
-  RAW_FRAMING_HEADERS = %w[content-length connection].freeze
-
-  def raw_round_trip(wire_case)
-    given = wire_case["given"]
-    server = TCPServer.new("127.0.0.1", 0)
-    reader = Thread.new { serve_once(server, wire_case["server"]) }
-    WebMock.disable_net_connect!(allow_localhost: true)
-    fetcher = build_fetcher(WireCaseAssertions.sdk_key_for(wire_case, WIRE_SDK_KEY), "http://127.0.0.1:#{server.addr[1]}")
-    result = fetcher.fetch(given["previousEtag"])
-    fetcher.close
-    [reader.join(RAW_WAIT_SECONDS)&.value, result]
-  ensure
-    reader&.kill
-    WebMock.disable_net_connect!(allow_localhost: false)
-    server&.close
-  end
-
-  def serve_once(server, case_server)
-    return nil unless server.wait_readable(RAW_WAIT_SECONDS)
-
-    socket = server.accept
-    socket.binmode
-    line = socket.gets("\r\n")
-    headers = read_raw_headers(socket)
-    socket.write(raw_response(case_server))
-    { line: line, headers: headers }
-  ensure
-    socket&.close
-  end
-
-  # Request headers as received, names lower-cased.
-  def read_raw_headers(socket)
-    headers = {}
-    while (header = socket.gets("\r\n")) && header != "\r\n"
-      name, value = header.delete_suffix("\r\n").split(":", 2)
-      headers[name.strip.downcase] = value.to_s.strip
+      redirect_sent = true
+      redirect_answer(redirect, request, origin, http_target)
     end
-    headers
+    sdk_key = WireCaseAssertions.sdk_key_for(wire_case, WIRE_SDK_KEY)
+    result = with_loopback_servers(origin, http_target) do
+      build_fetcher(sdk_key, origin.url).fetch(wire_case["given"]["previousEtag"])
+    end
+    { origin: origin, result: result, downgrade_requests: (http_target.requests.size if redirect_sent) }
   end
 
-  # The case's status, headers and body as an HTTP/1.1 response. A 1xx,
-  # 204 or 304 carries no body (RFC 9110 §6.4.1), so none is framed.
-  def raw_response(case_server)
-    status = Integer(case_server["status"])
-    bodyless = status < 200 || [204, 304].include?(status)
-    body = bodyless ? "" : resolve_body(case_server).to_s
-    head = ["HTTP/1.1 #{status} Wire Case"]
-    (case_server["headers"] || {}).each do |name, value|
-      head << "#{name}: #{value}" unless RAW_FRAMING_HEADERS.include?(name.downcase)
-    end
-    head << "Content-Length: #{body.bytesize}" unless bodyless
-    head << "Connection: close"
-    "#{head.join("\r\n")}\r\n\r\n".b + body.b
+  def wire_answer(case_server)
+    LoopbackServer.response(
+      Integer(case_server["status"]), case_server["headers"] || {}, resolve_body(case_server).to_s
+    )
+  end
+
+  # The corpus's `Location` template: `{origin}` is the target's host and
+  # port, `{samePath}` the path and query as sent.
+  def redirect_answer(redirect, request, origin, http_target)
+    target = redirect["location"].start_with?("http://") ? http_target : origin
+    location = redirect["location"].gsub("{origin}", target.authority).gsub("{samePath}", request.target)
+    LoopbackServer.response(redirect["status"], "Location" => location)
   end
 
   CORPUS = WireCaseAssertions.load_corpus
@@ -190,29 +161,34 @@ RSpec.describe "wire-cases.json contract (Ruby)" do
 
   CORPUS["cases"].each do |wire_case|
     describe "case #{wire_case["id"]}" do
-      # The whole case ON THE WIRE (#803 brief item 4): a real Net::HTTP
-      # talks to a real socket that answers with the case's own status,
-      # headers and body. The raw request line must carry
-      # expected.requestPath byte for byte — non-ASCII key bytes included
-      # (é€😀 in request-path-malformed-key) — and the outcome must be the
-      # corpus's. `given.baseUrl` is not used here (the listener is on
-      # 127.0.0.1): `requestUrlPrefix` is asserted by the stubbed example.
+      # The raw request line must carry expected.requestPath byte for byte —
+      # non-ASCII key bytes included (é€😀 in request-path-malformed-key) —
+      # so Net::HTTP neither re-encodes nor normalises the path the fetcher
+      # built. `given.baseUrl` is not used here (the server is on 127.0.0.1):
+      # `requestUrlPrefix` is asserted by the stubbed example.
       if (wire_case["server"]["behavior"] || "respond") == "respond"
         it "round-trips its status, headers and body over a raw socket", :aggregate_failures do
-          expected = wire_case["expected"]
-          raw, result = raw_round_trip(wire_case)
-          expect(raw).not_to be_nil, "no request reached the raw listener"
-          raw ||= {}
-          line = raw[:line].to_s
-          expect(line.encoding).to eq(Encoding::BINARY)
-          expect(line).to start_with("GET ".b)
-          expect(line).to end_with(" HTTP/1.1\r\n".b)
-          target = line.delete_suffix("\r\n".b).split(" ".b)[1].to_s.split("?".b, 2).first.to_s
+          assert_known_fields(wire_case)
           sdk_key = WireCaseAssertions.sdk_key_for(wire_case, WIRE_SDK_KEY)
-          expect(target).to eq(WireCaseAssertions.request_path_for(wire_case, sdk_key).b)
-          assert_if_none_match(raw.fetch(:headers, {})["if-none-match"], expected)
-          assert_outcome(wire_case, result)
+          trip = round_trip(wire_case)
+          sent = trip[:origin].requests.first
+          expect(sent).not_to be_nil, "case #{wire_case["id"]}: no request reached the origin"
+          expect(sent&.line.to_s).to start_with("GET ").and end_with(" HTTP/1.1\r\n")
+          expect(sent&.target.to_s.split("?", 2).first.to_s)
+            .to eq(WireCaseAssertions.request_path_for(wire_case, sdk_key).b)
+          assert_if_none_match(sent&.headers.to_h["if-none-match"], wire_case["expected"])
+          assert_redirect(wire_case, scheme: trip[:origin].scheme, downgrade_requests: trip[:downgrade_requests])
+          assert_outcome(wire_case, trip[:result], sdk_key: sdk_key)
         end
+      end
+
+      # A redirect needs an origin on its own scheme and a target that counts,
+      # which only the round trip above serves.
+      if wire_case["server"]["redirect"]
+        behavior = wire_case["server"]["behavior"] || "respond"
+        raise "#{wire_case["id"]}: server.redirect is defined only with behavior respond" if behavior != "respond"
+
+        next
       end
 
       # `it` description is the corpus's case description — surfaces the
@@ -249,7 +225,7 @@ RSpec.describe "wire-cases.json contract (Ruby)" do
         assert_if_none_match(request.headers["If-None-Match"], expected)
 
         # ---- Outcome assertions -----------------------------------------
-        assert_outcome(wire_case, result)
+        assert_outcome(wire_case, result, sdk_key: sdk_key)
       end
     end
   end

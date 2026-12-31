@@ -20,11 +20,12 @@ defmodule Confeature.Wire.WireCasesTest do
   would add poll-service indirection that the corpus does not
   assert.
 
-  Mock pattern: a raw `:gen_tcp` loopback listener per case answers the
-  HTTP client request, so the test exercises the *real* HTTP stack on
-  plaintext loopback without hitting the network, and records the
-  request line's path byte for byte — still percent-encoded as sent,
-  never decoded by a server library (#803).
+  Mock pattern: a raw loopback listener per case
+  (`Confeature.Test.LoopbackServer`) answers the HTTP client request, over
+  TLS when the case asks for an https origin, so the test exercises the
+  *real* HTTP stack without hitting the network, and records the request
+  line's path byte for byte — still percent-encoded as sent, never decoded
+  by a server library (#803).
 
   See epic #146 (contract testing framework) + #148 slice 11 (this
   suite) + spec 112.
@@ -34,6 +35,7 @@ defmodule Confeature.Wire.WireCasesTest do
 
   alias Confeature.Internal.ConfigFetcher
   alias Confeature.Logger, as: ConfLogger
+  alias Confeature.Test.LoopbackServer
   alias Confeature.Test.WireCaseAssertions
   alias Confeature.TestHelpers
 
@@ -92,178 +94,95 @@ defmodule Confeature.Wire.WireCasesTest do
     )
   end
 
-  # The request as the raw listener received it, in the shared helper's
-  # SDK-neutral form: the request-line target, still percent-encoded as
-  # sent, with any query (#807) cut off for the path.
-  defp sent_request(request_target, req_headers) do
+  # The first request the origin received, in the shared helper's SDK-neutral
+  # form: the request-line target, still percent-encoded as sent, with any
+  # query (#807) cut off for the path.
+  defp sent_request(request, origin, downgrade_requests) do
     %{
-      path: request_target |> String.split("?", parts: 2) |> hd(),
-      target: request_target,
-      if_none_match: Enum.find_value(req_headers, fn {k, v} -> if k == "if-none-match", do: v end)
+      path: request.target |> String.split("?", parts: 2) |> hd(),
+      target: request.target,
+      if_none_match: request.headers["if-none-match"],
+      scheme: origin.scheme,
+      downgrade_requests: downgrade_requests
     }
   end
 
-  # The mock-transport behaviour adapter (#490). `server.behavior` (a
-  # discriminator the corpus grew alongside the `timeout` +
-  # `network-reset` cases) selects how the loopback listener responds:
+  # The mock-transport behaviour adapter (#490): what the origin answers for
+  # `server.behavior`.
   #
-  #   - "respond" (default / absent) — deliver status + headers + body,
-  #     the original behaviour every other case relies on. A raw
-  #     listener (`raw_respond_server/4`), not Bypass: Bypass compiles
-  #     the incoming path into a Plug.Router route, and a path holding
-  #     `:` or `*` (the `request-path-malformed-key` case, #803) makes
-  #     it raise and answer 500 without ever calling the handler.
-  #   - "timeout" — handled out-of-band by a raw `:gen_tcp` listener
-  #     (`raw_hang_server/1`), NOT by Bypass: it accepts the connection,
-  #     reads the request, then never replies, so HTTP client aborts the
-  #     in-flight request once its (deliberately short) request timeout
-  #     fires → `{:error, %{reason: :timeout}}` → "TRANSPORT_TIMEOUT" →
-  #     timeout. Bypass treats a client-aborted in-flight handler as a
-  #     crash, so it cannot model this cleanly.
-  #   - "close-mid-response" — handled out-of-band by a raw `:gen_tcp`
-  #     listener (`raw_reset_server/2`), NOT by Bypass: it announces a
-  #     larger Content-Length than it sends, then slams the socket shut
-  #     mid-body → HTTP client's body read fails → "TRANSPORT" →
-  #     fetchFailed (NOT parseFailed: a truncated body is a transport
-  #     error, not a JSON-shape error). Bypass can't drop a connection
-  #     mid-stream without flagging the handler crash as a failure.
+  #   - "respond" (default / absent) — the case's status + headers + body.
+  #   - "timeout" — nothing, on a connection left open: the client aborts the
+  #     request once its (deliberately short) timeout fires →
+  #     "TRANSPORT_TIMEOUT" → timeout.
+  #   - "close-mid-response" — a larger Content-Length than the bytes sent,
+  #     then the connection closes: the client's body read fails →
+  #     "TRANSPORT" → fetchFailed (NOT parseFailed: a truncated body is a
+  #     transport error, not a JSON-shape error).
   #   - anything else — FAIL loudly; never fall through to "respond".
-  defp install_behavior("respond", status, headers, body, test_pid),
-    do: "http://localhost:#{raw_respond_server(status, headers, body, test_pid)}"
+  defp answer_for("respond", server) do
+    LoopbackServer.response(
+      Map.fetch!(server, "status"),
+      Map.get(server, "headers", %{}),
+      resolve_body(server) || ""
+    )
+  end
 
-  defp install_behavior("close-mid-response", _status, headers, _body, test_pid),
-    do: "http://localhost:#{raw_reset_server(headers, test_pid)}"
+  defp answer_for("timeout", _server), do: {:hold, ""}
 
-  defp install_behavior("timeout", _status, _headers, _body, test_pid),
-    do: "http://localhost:#{raw_hang_server(test_pid)}"
+  defp answer_for("close-mid-response", _server),
+    do: ~s(HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n{"p":{"s":"partial)
 
-  defp install_behavior(other, _status, _headers, _body, _test_pid) do
+  defp answer_for(other, _server) do
     flunk("wire-cases: unsupported server.behavior #{inspect(other)} — no adapter")
   end
 
-  # Raw loopback listener for the `respond` behaviour. Accepts one
-  # connection, records the raw request line's path (no decoding), then
-  # answers `status` + `headers` + `body` and closes. A 304 carries no
-  # body. Returns the listening port.
-  defp raw_respond_server(status, headers, body, test_pid) do
-    {:ok, listen} =
-      :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true])
+  # Starts the origin of a case and the http target its redirect may name.
+  # That target gives the case's valid answer, so a fetcher that follows a
+  # downgrade succeeds there and fails the case.
+  defp start_servers(wire_case, answer) do
+    test = self()
+    http_target = LoopbackServer.start("http", fn _request -> answer end)
 
-    {:ok, port} = :inet.port(listen)
+    origin =
+      LoopbackServer.start(wire_case["given"]["originScheme"] || "http", fn request ->
+        redirect = wire_case["server"]["redirect"]
 
-    spawn_link(fn ->
-      {:ok, socket} = :gen_tcp.accept(listen)
-      request = read_request(socket, "")
-      {method, path, req_headers} = parse_request(request)
-      send(test_pid, {:wire_request, method, path, req_headers})
-
-      body = if status in [204, 304], do: "", else: body
-      header_lines = Enum.map_join(headers, "", fn {k, v} -> "#{k}: #{v}\r\n" end)
-
-      :gen_tcp.send(
-        socket,
-        "HTTP/1.1 #{status} Wire\r\n" <>
-          header_lines <>
-          "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n" <> body
-      )
-
-      :gen_tcp.close(socket)
-      :gen_tcp.close(listen)
-    end)
-
-    port
-  end
-
-  # Raw loopback listener for the `timeout` behaviour. Accepts one
-  # connection, reads (and discards) the request, then never replies —
-  # HTTP client's deadline fires and aborts the request with `:timeout`.
-  # Returns the listening port; the listener is closed automatically when
-  # the test process exits (spawn_link).
-  defp raw_hang_server(test_pid) do
-    {:ok, listen} =
-      :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true])
-
-    {:ok, port} = :inet.port(listen)
-
-    spawn_link(fn ->
-      {:ok, socket} = :gen_tcp.accept(listen)
-      request = read_request(socket, "")
-      {method, path, req_headers} = parse_request(request)
-      send(test_pid, {:wire_request, method, path, req_headers})
-      # Never respond; wait long enough for the client deadline to fire.
-      Process.sleep(5_000)
-      :gen_tcp.close(socket)
-      :gen_tcp.close(listen)
-    end)
-
-    port
-  end
-
-  # Raw loopback listener for the `close-mid-response` behaviour. Accepts
-  # one connection, reads (and discards) the request line + headers, then
-  # writes a 200 status line + headers that promise a 4096-byte body but
-  # delivers only a truncated prefix before closing the socket. HTTP client
-  # sees fewer body bytes than Content-Length → a transport read failure.
-  # Returns {port, capture_pid}; the capture process forwards the request
-  # bytes to `test_pid` as a `{:wire_request, method, path, headers}`.
-  defp raw_reset_server(headers, test_pid) do
-    {:ok, listen} =
-      :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true])
-
-    {:ok, port} = :inet.port(listen)
-
-    spawn_link(fn ->
-      {:ok, socket} = :gen_tcp.accept(listen)
-      request = read_request(socket, "")
-      {method, path, req_headers} = parse_request(request)
-      send(test_pid, {:wire_request, method, path, req_headers})
-
-      header_lines =
-        Enum.map_join(headers, "", fn {k, v} -> "#{k}: #{v}\r\n" end)
-
-      :gen_tcp.send(
-        socket,
-        "HTTP/1.1 200 OK\r\n" <>
-          header_lines <>
-          "Content-Length: 4096\r\n\r\n" <>
-          ~s({"p":{"s":"partial)
-      )
-
-      :gen_tcp.close(socket)
-      :gen_tcp.close(listen)
-    end)
-
-    port
-  end
-
-  # Read until the end of the HTTP header block (CRLFCRLF). The wire-cases
-  # requests are header-only GETs, so the headers terminator is sufficient.
-  defp read_request(socket, acc) do
-    if String.contains?(acc, "\r\n\r\n") do
-      acc
-    else
-      case :gen_tcp.recv(socket, 0, 2_000) do
-        {:ok, chunk} -> read_request(socket, acc <> chunk)
-        {:error, _} -> acc
-      end
-    end
-  end
-
-  defp parse_request(request) do
-    [request_line | header_lines] =
-      request |> String.split("\r\n\r\n", parts: 2) |> hd() |> String.split("\r\n")
-
-    [method, path | _] = String.split(request_line, " ")
-
-    req_headers =
-      Enum.flat_map(header_lines, fn line ->
-        case String.split(line, ":", parts: 2) do
-          [k, v] -> [{String.downcase(String.trim(k)), String.trim(v)}]
-          _ -> []
+        if redirect && request.nth == 1 do
+          send(test, :redirect_sent)
+          redirect_answer(redirect, request, http_target)
+        else
+          answer
         end
       end)
 
-    {method, path, req_headers}
+    {origin, http_target}
+  end
+
+  # The corpus's `Location` template: `{origin}` is the target's host and
+  # port (an https target is the origin itself), `{samePath}` the path and
+  # query as sent.
+  defp redirect_answer(%{"status" => status, "location" => template}, request, http_target) do
+    authority =
+      if String.starts_with?(template, "http://"),
+        do: LoopbackServer.authority(http_target),
+        else: request.headers["host"]
+
+    location =
+      template
+      |> String.replace("{origin}", authority)
+      |> String.replace("{samePath}", request.target)
+
+    LoopbackServer.response(status, [{"Location", location}])
+  end
+
+  # The requests the http target received, or nil when the origin sent no
+  # redirect.
+  defp downgrade_requests(http_target) do
+    receive do
+      :redirect_sent -> LoopbackServer.request_count(http_target)
+    after
+      0 -> nil
+    end
   end
 
   # The error-class mapping fails closed: a missing or unknown code maps to
@@ -284,7 +203,9 @@ defmodule Confeature.Wire.WireCasesTest do
             {"HTTP 500", "fetchFailed"},
             {"TRANSPORT_TIMEOUT", "timeout"},
             {"TRANSPORT", "fetchFailed"},
-            {"EXCEPTION", "fetchFailed"}
+            {"EXCEPTION", "fetchFailed"},
+            {"INSECURE_REDIRECT", "fetchFailed"},
+            {"TOO_MANY_REDIRECTS", "fetchFailed"}
           ] do
         assert WireCaseAssertions.elixir_error_to_class(raw) == wanted, "raw=#{raw}"
       end
@@ -318,32 +239,27 @@ defmodule Confeature.Wire.WireCasesTest do
         server = @wire_case["server"]
         WireCaseAssertions.assert_only_known_fields(@wire_case)
 
-        # Capture the incoming request so we can assert URL shape +
-        # If-None-Match round-trip from the test body.
-        test_pid = self()
-        body = resolve_body(server) || ""
-        status = Map.fetch!(server, "status")
-        headers = Map.get(server, "headers", %{})
         behavior = Map.get(server, "behavior") || "respond"
 
-        # Each listener serves one request on any method/path — the
-        # corpus exercises a single round-trip per case and the URL shape
-        # is asserted in the test body against the RAW request-line path
-        # (`expected.requestPath` / `expected.requestUrlPrefix`).
-        # `install_behavior/5` branches the mock transport on
-        # `server.behavior` (#490).
-        target_url = install_behavior(behavior, status, headers, body, test_pid)
+        if server["redirect"],
+          do: assert(behavior == "respond", "#{@wire_case["id"]}: a redirect needs respond")
+
+        if given["originScheme"] == "https", do: LoopbackServer.trust_certificate!()
+        {origin, http_target} = start_servers(@wire_case, answer_for(behavior, server))
 
         # The timeout case needs a short request deadline so the suite
-        # stays fast; every other behaviour keeps the standard 1s budget.
-        timeout_seconds = if behavior == "timeout", do: 0.1, else: 1.0
+        # stays fast; every other behaviour gets room for a TLS handshake on
+        # a busy machine.
+        timeout_seconds = if behavior == "timeout", do: 0.1, else: 5.0
         sdk_key = WireCaseAssertions.sdk_key_for(@wire_case, @sdk_key)
-        fetcher = build_fetcher(sdk_key, Map.get(given, "baseUrl"), target_url, timeout_seconds)
+        origin_url = LoopbackServer.url(origin)
+        fetcher = build_fetcher(sdk_key, Map.get(given, "baseUrl"), origin_url, timeout_seconds)
         result = ConfigFetcher.fetch(fetcher, Map.get(given, "previousEtag"))
 
         # ---- Request-side assertions ------------------------------------
-        assert_received {:wire_request, method, request_path, req_headers}
-        assert method == "GET"
+        port = origin.port
+        assert_received {:loopback_request, ^port, request}
+        assert request.method == "GET"
 
         # The custom base was configured, and RebaseHttp saw the request
         # leave for it before delivering it to the local listener.
@@ -356,7 +272,7 @@ defmodule Confeature.Wire.WireCasesTest do
         WireCaseAssertions.assert_wire_case(
           @wire_case,
           sdk_key,
-          sent_request(request_path, req_headers),
+          sent_request(request, origin, downgrade_requests(http_target)),
           result
         )
       end

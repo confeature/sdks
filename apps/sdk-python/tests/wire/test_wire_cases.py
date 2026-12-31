@@ -60,6 +60,42 @@ def _resolve_body(server: dict[str, Any]) -> str | None:
     return server.get("body")
 
 
+def _install_redirect(httpx_mock: HTTPXMock, server: dict[str, Any]) -> list[str]:
+    """Answer the first request with the case's redirect. The returned list
+    holds the ``Location`` once it was sent."""
+    assert server.get("behavior", "respond") == "respond", (
+        "server.redirect is defined only with behavior respond"
+    )
+    redirect = server["redirect"]
+    sent: list[str] = []
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        location = redirect["location"].format(
+            origin=request.url.netloc.decode("ascii"),
+            samePath=request.url.raw_path.decode("ascii"),
+        )
+        sent.append(location)
+        return httpx.Response(redirect["status"], headers={"Location": location})
+
+    httpx_mock.add_callback(_answer, method="GET")
+    return sent
+
+
+def _respond_kwargs(server: dict[str, Any]) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "method": "GET",
+        "status_code": server["status"],
+        "headers": dict(server.get("headers", {})),
+        # What the target of a redirect answers, over http too: a fetcher
+        # that follows a downgrade succeeds here, and fails the case.
+        "is_optional": "redirect" in server,
+    }
+    body_text = _resolve_body(server)
+    if body_text is not None:
+        kwargs["content"] = body_text.encode("utf-8")
+    return kwargs
+
+
 def _install_mock(httpx_mock: HTTPXMock, server: dict[str, Any]) -> None:
     """Install the mock transport for a case based on ``server.behavior``
     (#490) — the Python behaviour adapter (mirror of the JS buildFetchSpy):
@@ -77,15 +113,7 @@ def _install_mock(httpx_mock: HTTPXMock, server: dict[str, Any]) -> None:
     """
     behavior = server.get("behavior", "respond")
     if behavior == "respond":
-        body_text = _resolve_body(server)
-        add_kwargs: dict[str, Any] = {
-            "method": "GET",
-            "status_code": server["status"],
-            "headers": dict(server.get("headers", {})),
-        }
-        if body_text is not None:
-            add_kwargs["content"] = body_text.encode("utf-8")
-        httpx_mock.add_response(**add_kwargs)
+        httpx_mock.add_response(**_respond_kwargs(server))
     elif behavior == "timeout":
         httpx_mock.add_exception(httpx.TimeoutException("simulated request timeout"))
     elif behavior == "close-mid-response":
@@ -111,6 +139,21 @@ def _install_mock(httpx_mock: HTTPXMock, server: dict[str, Any]) -> None:
         )
 
 
+def _captured(requests: list[httpx.Request], *, redirected: bool) -> CapturedRequest:
+    """The first request, with the count of those sent over http when the
+    origin answered with a redirect."""
+    first = requests[0]
+    # ``raw_path`` is the request-line target httpcore writes on the wire
+    # (path + query, escaped as sent) — not a re-rendering of the URL.
+    origin = f"{first.url.scheme}://{first.url.netloc.decode('ascii')}"
+    over_http = sum(r.url.scheme == "http" for r in requests)
+    return CapturedRequest(
+        url=origin + first.url.raw_path.decode("ascii"),
+        if_none_match=first.headers.get("if-none-match"),
+        downgrade_target_requests=over_http if redirected else None,
+    )
+
+
 @pytest.mark.parametrize("case_id", sorted(pending_cases()))
 def test_wire_case_pending(case_id: str) -> None:
     """A pending case is reported by name, never dropped (1.4, #994); its
@@ -127,12 +170,15 @@ def test_wire_case(case: dict[str, Any], httpx_mock: HTTPXMock) -> None:
 
     # Wire up the mock transport per server.behavior (#490). pytest-httpx
     # intercepts every outbound httpx call so the test never touches the
-    # network.
+    # network. It sits below httpx's own redirect handling, so every hop httpx
+    # follows is recorded.
+    redirects = _install_redirect(httpx_mock, server) if "redirect" in server else []
     _install_mock(httpx_mock, server)
 
     # Honour a per-case custom base URL (custom-base-url case, #336);
     # fall back to the default test CDN host otherwise.
-    base_url = given.get("baseUrl") or "https://cdn.test.confeature.io"
+    scheme = given.get("originScheme", "https")
+    base_url = given.get("baseUrl") or f"{scheme}://cdn.test.confeature.io"
     sdk_key = sdk_key_for(case, _DEFAULT_SDK_KEY)
     fetcher = ConfigFetcher(
         sdk_key=sdk_key,
@@ -147,21 +193,12 @@ def test_wire_case(case: dict[str, Any], httpx_mock: HTTPXMock) -> None:
         fetcher.close()
 
     # ---- Request + outcome assertions: one shared definition (#783) --------
-    request = httpx_mock.get_request()
-    assert request is not None, "Fetcher MUST issue exactly one HTTP request"
-    # ``raw_path`` is the request-line target httpcore writes on the wire
-    # (path + query, escaped as sent) — not a re-rendering of the URL.
-    origin = f"{request.url.scheme}://{request.url.netloc.decode('ascii')}"
-    assert_wire_case(
-        case,
-        result,
-        CapturedRequest(
-            url=origin + request.url.raw_path.decode("ascii"),
-            if_none_match=request.headers.get("if-none-match"),
-        ),
-        sdk_key,
-        _SDK_VERSION,
-    )
+    requests = httpx_mock.get_requests()
+    assert requests, f"{case['id']}: the origin received no request"
+    if "redirect" not in server:
+        assert len(requests) == 1, "Fetcher MUST issue exactly one HTTP request"
+    captured = _captured(requests, redirected=bool(redirects))
+    assert_wire_case(case, result, captured, sdk_key, _SDK_VERSION)
 
 
 #: The cases that pin the request path (#803 FR-001): a mock judges the

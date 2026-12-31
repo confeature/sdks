@@ -8,11 +8,13 @@ using System.Text.Json;
 using Confeature.Client.Internal;
 using Confeature.Client.Tests.TestUtils;
 using FluentAssertions;
+using Xunit;
 
 namespace Confeature.Client.Tests.Wire;
 
 /// <summary>
-/// The one request a fetch put on the wire, in the form both wire suites can
+/// The request a fetch put on the wire (the first one, when it was
+/// redirected), in the form both wire suites can
 /// supply: the hermetic suite reads it from the captured
 /// <c>HttpRequestMessage</c>, the live suite from the harness's
 /// <c>GET /admin/requests</c>.
@@ -20,7 +22,19 @@ namespace Confeature.Client.Tests.Wire;
 /// <param name="Path">The request target exactly as sent, query excluded.</param>
 /// <param name="Target">The request target as sent, query included.</param>
 /// <param name="IfNoneMatch">The header's value, or <c>null</c> when it was not sent.</param>
-internal sealed record SentRequest(string Path, string Target, string? IfNoneMatch);
+/// <param name="Scheme">The scheme the origin was served on, when the suite knows it.</param>
+/// <param name="Redirect">What the suite saw of the redirect, or <c>null</c> when it served none.</param>
+internal sealed record SentRequest(
+    string Path,
+    string Target,
+    string? IfNoneMatch,
+    string? Scheme = null,
+    ServedRedirect? Redirect = null);
+
+/// <summary>What a suite that served a redirect counted.</summary>
+/// <param name="Answered">How many times the origin answered with the redirect.</param>
+/// <param name="HttpTargetRequests">How many requests the http target received.</param>
+internal sealed record ServedRedirect(int Answered, int HttpTargetRequests);
 
 /// <summary>
 /// What a <c>wire-cases.json</c> case means for sdk-dotnet — ONE
@@ -41,7 +55,7 @@ internal static class WireCaseAssertions
     /// </summary>
     private static readonly HashSet<string> KnownGivenFields = new(StringComparer.Ordinal)
     {
-        "previousEtag", "sdkKey", "baseUrl",
+        "previousEtag", "sdkKey", "baseUrl", "originScheme",
     };
 
     /// <summary>
@@ -52,6 +66,7 @@ internal static class WireCaseAssertions
     {
         "requestHeaderIfNoneMatch", "outcome", "resultingEtag", "hasConfig",
         "errorClass", "requestUrlPrefix", "requestPath",
+        "downgradeTargetRequests", "failureReason",
     };
 
     /// <summary>
@@ -70,7 +85,16 @@ internal static class WireCaseAssertions
     /// </summary>
     private static readonly HashSet<string> KnownServerFields = new(StringComparer.Ordinal)
     {
-        "status", "headers", "body", "bodyRef", "behavior",
+        "status", "headers", "body", "bodyRef", "behavior", "redirect",
+    };
+
+    /// <summary>
+    /// Every <c>server.redirect</c> field the suite serves. A field outside
+    /// this set FAILS the case.
+    /// </summary>
+    private static readonly HashSet<string> KnownRedirectFields = new(StringComparer.Ordinal)
+    {
+        "status", "location",
     };
 
     /// <summary>Cached parse of <c>wire-cases.json</c>.</summary>
@@ -127,6 +151,9 @@ internal static class WireCaseAssertions
         return Unread(root, KnownCaseFields, "case")
             .Concat(Unread(root.GetProperty("given"), KnownGivenFields, "given"))
             .Concat(Unread(root.GetProperty("server"), KnownServerFields, "server"))
+            .Concat(root.GetProperty("server").TryGetProperty("redirect", out var redirect)
+                ? Unread(redirect, KnownRedirectFields, "server.redirect")
+                : Array.Empty<string>())
             .Concat(Unread(root.GetProperty("expected"), KnownExpectedFields, "expected"))
             .ToList();
     }
@@ -163,6 +190,11 @@ internal static class WireCaseAssertions
         AssertOnlyKnownFields(root, KnownCaseFields, "case");
         AssertOnlyKnownFields(root.GetProperty("given"), KnownGivenFields, "given");
         AssertOnlyKnownFields(root.GetProperty("server"), KnownServerFields, "server");
+        if (root.GetProperty("server").TryGetProperty("redirect", out var redirect))
+        {
+            AssertOnlyKnownFields(redirect, KnownRedirectFields, "server.redirect");
+        }
+
         AssertOnlyKnownFields(root.GetProperty("expected"), KnownExpectedFields, "expected");
     }
 
@@ -183,7 +215,9 @@ internal static class WireCaseAssertions
     {
         AssertCaseHasOnlyKnownFields(root);
         AssertRequest(root, sdkKey, sent);
-        AssertOutcome(root.GetProperty("expected"), result);
+        AssertRedirect(root, sent);
+        AssertOutcome(root, result);
+        AssertFailureReason(root, sdkKey, result);
     }
 
     /// <summary>
@@ -194,7 +228,7 @@ internal static class WireCaseAssertions
     ///   <item><description><c>HTTP 403</c> / <c>HTTP 404</c> / <c>INVALID_SDK_KEY</c> → <c>invalidSdkKey</c> (per ConfigCat only 403/404 are invalid-SDK-key statuses; 401 is a generic retryable failure)</description></item>
     ///   <item><description><c>HTTP &lt;other-non-2xx&gt;</c> → <c>fetchFailed</c></description></item>
     ///   <item><description><c>TIMEOUT</c> → <c>timeout</c></description></item>
-    ///   <item><description><c>NETWORK_ERROR</c> / <c>CANCELLED</c> → <c>fetchFailed</c></description></item>
+    ///   <item><description><c>NETWORK_ERROR</c> / <c>CANCELLED</c> / <c>INSECURE_REDIRECT</c> / <c>TOO_MANY_REDIRECTS</c> → <c>fetchFailed</c></description></item>
     /// </list>
     /// A missing reason or one outside that list maps to
     /// <c>unmapped:&lt;reason&gt;</c>, which matches no corpus class — so it
@@ -216,6 +250,8 @@ internal static class WireCaseAssertions
                 return "timeout";
             case "NETWORK_ERROR":
             case "CANCELLED":
+            case ConfigFetcher.InsecureRedirect:
+            case ConfigFetcher.TooManyRedirects:
                 return "fetchFailed";
             case null:
                 return "unmapped:<none>";
@@ -292,19 +328,65 @@ internal static class WireCaseAssertions
     }
 
     /// <summary>
+    /// Checks that the suite served what the case describes, then that the
+    /// http target received exactly the allowed number of requests.
+    /// </summary>
+    private static void AssertRedirect(JsonElement root, SentRequest sent)
+    {
+        var id = root.GetProperty("id").GetString();
+        var scheme = ReadNullableString(root.GetProperty("given"), "originScheme");
+        if (scheme is not null)
+        {
+            Assert.True(sent.Scheme == scheme, $"{id}: origin scheme: expected {scheme}, got {sent.Scheme ?? "none"}");
+        }
+
+        var counted = root.GetProperty("expected").TryGetProperty("downgradeTargetRequests", out var allowed);
+        if (!counted && !root.GetProperty("server").TryGetProperty("redirect", out _))
+        {
+            return;
+        }
+
+        Assert.True(sent.Redirect?.Answered == 1, $"{id}: redirects served: expected 1, got {sent.Redirect?.Answered ?? 0}");
+        if (counted)
+        {
+            var got = sent.Redirect!.HttpTargetRequests;
+            Assert.True(
+                got == allowed.GetInt32(),
+                $"{id}: requests to the http downgrade target: expected {allowed.GetInt32()}, got {got}");
+        }
+    }
+
+    /// <summary>Checks the fixed reason, and that it carries neither the key nor a URL.</summary>
+    private static void AssertFailureReason(JsonElement root, string sdkKey, FetchResult result)
+    {
+        var wanted = ReadNullableString(root.GetProperty("expected"), "failureReason");
+        if (wanted is null)
+        {
+            return;
+        }
+
+        var id = root.GetProperty("id").GetString();
+        Assert.True(
+            string.Equals(result.Error, wanted, StringComparison.OrdinalIgnoreCase),
+            $"{id}: failure reason: expected {wanted}, got {result.Error}");
+        result.Error.Should().NotContain(sdkKey).And.NotContain("://");
+    }
+
+    /// <summary>
     /// Maps the fetcher's typed status and reason code onto the corpus's
     /// <c>{fetched, notModified, failed}</c> x errorClass vocabulary, and
     /// checks <c>hasConfig</c>.
     /// </summary>
-    private static void AssertOutcome(JsonElement expected, FetchResult result)
+    private static void AssertOutcome(JsonElement root, FetchResult result)
     {
+        var id = root.GetProperty("id").GetString();
+        var expected = root.GetProperty("expected");
         var outcome = expected.GetProperty("outcome").GetString();
+        var because = $"{id}: corpus expects '{outcome}' (raw error: '{result.Error}')";
         switch (outcome)
         {
             case "fetched":
-                result.Status.Should().Be(
-                    FetchStatus.Fetched,
-                    because: $"corpus expects 'fetched' (raw error: '{result.Error}')");
+                result.Status.Should().Be(FetchStatus.Fetched, because);
                 AssertResultingEtag(expected, result);
                 result.Body.ValueKind.Should().NotBe(
                     JsonValueKind.Undefined,
@@ -312,9 +394,7 @@ internal static class WireCaseAssertions
                 break;
 
             case "notModified":
-                result.Status.Should().Be(
-                    FetchStatus.NotModified,
-                    because: $"corpus expects 'notModified' (raw error: '{result.Error}')");
+                result.Status.Should().Be(FetchStatus.NotModified, because);
                 AssertResultingEtag(expected, result);
 
                 // 304 carries no body; the fetcher's contract is that
@@ -324,9 +404,7 @@ internal static class WireCaseAssertions
                 break;
 
             case "failed":
-                result.Status.Should().Be(
-                    FetchStatus.Failed,
-                    because: $"corpus expects 'failed' (raw error: '{result.Error}')");
+                result.Status.Should().Be(FetchStatus.Failed, because);
                 MapDotnetErrorToClass(result.Error).Should().Be(
                     expected.GetProperty("errorClass").GetString(),
                     because: $"errorClass mapped from raw='{result.Error}'");
@@ -337,6 +415,11 @@ internal static class WireCaseAssertions
                     $"Unknown outcome value in corpus: '{outcome}'");
         }
 
+        AssertHasConfig(expected, result);
+    }
+
+    private static void AssertHasConfig(JsonElement expected, FetchResult result)
+    {
         if (expected.TryGetProperty("hasConfig", out var hasConfigEl))
         {
             (result.Status == FetchStatus.Fetched).Should().Be(

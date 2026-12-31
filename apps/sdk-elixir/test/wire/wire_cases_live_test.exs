@@ -135,7 +135,11 @@ defmodule Confeature.Wire.WireCasesLiveTest do
             %{
               path: target |> String.split("?", parts: 2) |> hd(),
               target: target,
-              if_none_match: last["ifNoneMatch"]
+              if_none_match: last["ifNoneMatch"],
+              # The harness serves plain http and sends no redirect: a case
+              # that needs either one fails here.
+              scheme: URI.parse(@base).scheme,
+              downgrade_requests: nil
             },
             result
           )

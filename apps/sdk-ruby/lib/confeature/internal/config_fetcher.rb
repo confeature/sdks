@@ -19,6 +19,7 @@ module Confeature
     #   - SDK key redaction in every log line (FR-013): the raw key is
     #     NEVER interpolated into messages; `SdkKey.redact` is the only
     #     path.
+    #   - No downgrade: an https fetch follows https redirects only.
     #
     # `FetchResult.status` is one of:
     #   - :fetched      — HTTP 200, fresh body + new ETag.
@@ -38,13 +39,27 @@ module Confeature
       # ("", "." or "..") — the fetcher refuses to fetch (#803 FR-001).
       INVALID_SDK_KEY = "INVALID_SDK_KEY"
 
-      # Reason code when the base URL cannot form an absolute http(s)
-      # URL — no request is made (#803 FR-002; sdk-go's code).
+      # Reason code when the base URL, or a redirect's target, cannot form
+      # an absolute http(s) URL — it is not requested (#803 FR-002;
+      # sdk-go's code).
       INVALID_REQUEST = "invalid_request"
 
       # Reason code of a dropped connection: a transport exception, or a
       # 2xx body cut short of its Content-Length (#920).
       CONNECTION_RESET = "connection_reset"
+
+      # Reason code of a request, or a chain of redirects, that ran out of
+      # time.
+      TIMEOUT = "timeout"
+
+      # Reason code of a redirect that leaves https: it is not followed.
+      INSECURE_REDIRECT = "insecure_redirect"
+
+      # Reason code of a chain longer than MAX_REDIRECTS.
+      TOO_MANY_REDIRECTS = "too_many_redirects"
+
+      MAX_REDIRECTS = 10
+      REDIRECT_STATUSES = %w[301 302 303 307 308].freeze
 
       # Transport failures -> fixed, key-free reason codes (#803 FR-002;
       # mirrors sdk-go's `classifyError`). Order matters: a timeout is
@@ -112,7 +127,7 @@ module Confeature
       # Reduce a transport / body-read exception to a FIXED, key-free
       # reason code (#803 FR-002). The message is never read.
       def self.classify_error(exc)
-        return "timeout" if TIMEOUT_ERRORS.any? { |klass| exc.is_a?(klass) }
+        return TIMEOUT if TIMEOUT_ERRORS.any? { |klass| exc.is_a?(klass) }
         return CONNECTION_RESET if CONNECTION_RESET_ERRORS.any? { |klass| exc.is_a?(klass) }
 
         "network_error"
@@ -125,10 +140,7 @@ module Confeature
         uri = request_uri
         return fail_with(INVALID_REQUEST) if uri.nil?
 
-        http = build_http(uri)
-        request = Net::HTTP::Get.new(uri.request_uri, build_headers(etag))
-        response = http.request(request)
-        parse(response)
+        follow_redirects(uri, build_headers(etag))
       rescue StandardError => e
         handle_exception(e)
       end
@@ -156,23 +168,81 @@ module Confeature
       # sdk-dart's `_parseTarget`).
       def request_uri
         uri = URI.parse(@url)
-        return nil unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
-        return nil unless uri.query.nil? && uri.fragment.nil?
+        return nil unless http_url?(uri) && uri.query.nil? && uri.fragment.nil?
 
         uri
       rescue URI::Error
         nil
       end
 
-      def build_http(uri)
+      def http_url?(uri)
+        uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+      end
+
+      # GETs `uri` and walks its redirects, MAX_REDIRECTS at most.
+      #
+      # SECURITY: each URL carries the SDK key, so after an https request
+      # only an https target is requested. The rule is checked on each hop;
+      # `URI` has already put both schemes in lower case. No `Referer` is
+      # sent: it would hand the keyed URL to the next host.
+      #
+      # One time limit covers the chain. It is checked before each request,
+      # and each read may take the time left at that point, so a body that
+      # trickles in can end later; nothing more is sent after it.
+      def follow_redirects(uri, headers)
+        deadline = monotonic_seconds + @timeout
+        (MAX_REDIRECTS + 1).times do
+          seconds_left = deadline - monotonic_seconds
+          return fail_with(TIMEOUT) unless seconds_left.positive?
+
+          response = get(uri, headers, seconds_left)
+          return parse(response) unless redirect?(response)
+
+          target = redirect_target(uri, response)
+          return fail_with(INVALID_REQUEST) if target.nil?
+          return fail_with(INSECURE_REDIRECT) if uri.scheme == "https" && target.scheme != "https"
+          return fail_with(INVALID_REQUEST) unless http_url?(target)
+
+          uri = target
+        end
+        fail_with(TOO_MANY_REDIRECTS)
+      end
+
+      def monotonic_seconds
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
+
+      # Returning from the block closes the connection, so the body of a
+      # redirect is never read.
+      def get(uri, headers, timeout)
+        request = Net::HTTP::Get.new(uri.request_uri, headers)
+        build_http(uri, timeout).request(request) do |response|
+          return response if redirect?(response)
+        end
+      end
+
+      def redirect?(response)
+        REDIRECT_STATUSES.include?(response.code) && !response["location"].nil?
+      end
+
+      # The redirect's target, resolved against the URL it answered, or nil
+      # when it does not parse. The `URI::Error` is dropped unread: its
+      # message quotes the URL.
+      def redirect_target(uri, response)
+        uri.merge(response["location"])
+      rescue URI::Error
+        nil
+      end
+
+      def build_http(uri, timeout)
         http = Net::HTTP.new(uri.host, uri.port)
         http.use_ssl = uri.scheme == "https"
-        http.open_timeout = @timeout
-        http.read_timeout = @timeout
-        http.write_timeout = @timeout if http.respond_to?(:write_timeout=)
+        http.open_timeout = timeout
+        http.read_timeout = timeout
+        http.write_timeout = timeout if http.respond_to?(:write_timeout=)
         # Net::HTTP silently retries an idempotent GET once on a read
         # timeout or a reset (`max_retries` defaults to 1): two requests,
-        # and twice the deadline, for one fetch. One fetch is one request —
+        # and twice the deadline, for one fetch. One hop is one request —
         # the poll service owns retrying (#920, found by the live suite).
         http.max_retries = 0
         http

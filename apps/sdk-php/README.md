@@ -72,6 +72,16 @@ The provider supports booleans, strings, integers and finite floats. It
 returns the caller's default and an OpenFeature error when an evaluation
 fails. The integration is tested on PHP 8.2.
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log and the `addOnError` hook give the
+reason, `insecure_redirect`.
+
+If you set `baseUrl` to an `http` address, the key already travels in clear
+text, and redirects to `http` are followed.
+
 ## SDK key format
 
 Confeature mints SDK keys in ConfigCat's own shape,

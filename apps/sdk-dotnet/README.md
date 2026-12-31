@@ -64,6 +64,20 @@ Console.WriteLine($"dark mode: {enabled} (refresh ok: {refresh.IsSuccess})");
 conditional `IAsyncDisposable` implementation. On `netstandard2.0`,
 call `await client.CloseAsync()` instead.
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log, the `Error` event and the `Error`
+of a forced refresh give the reason, `INSECURE_REDIRECT`.
+
+Two cases are not protected by this check:
+
+- With your own `HttpClient` in the options, that client decides which
+  redirects it follows. The SDK only names a refused one.
+- In Blazor WebAssembly the browser follows redirects itself. It blocks a
+  redirect to `http` only when your page is served over `https`.
+
 ## Snapshot
 
 ```csharp
