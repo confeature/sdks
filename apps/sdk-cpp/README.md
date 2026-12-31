@@ -56,6 +56,17 @@ same key also works in a stock ConfigCat SDK. Keys minted earlier, in the
 them. A key in neither shape logs a redacted `INVALID_SDK_KEY` warning; the
 client still starts.
 
+## Redirects
+
+The config URL holds your SDK key. The SDK follows a redirect to another
+`https` address, but refuses one from `https` to `http`: the refresh fails and
+your flags keep their cached values. The log gives the reason,
+`insecure_redirect`. `forceRefresh()` returns `false`, and `addOnError`
+listeners run, but neither gives the reason.
+
+If you set a base URL that is itself `http`, the SDK also follows redirects to
+`http`.
+
 ## Migrating from `configcat-cpp`
 
 ```diff

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <fstream>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -29,12 +30,22 @@ namespace confeature::tests::wire {
 
 using nlohmann::json;
 
-// What one fetch sent, as the suite observed it: the request target's path
-// (still escaped, query excluded) and the If-None-Match header (nullopt
-// when absent).
+// What the suite observed at the http target and the origin of a redirect it
+// served.
+struct ServedRedirect {
+  bool sent{false};  // the origin really answered with the redirect
+  std::size_t downgradeTargetRequests{0};
+};
+
+// What one fetch sent, as the suite observed it on the first request: the
+// target's path (still escaped, query excluded) and the If-None-Match header
+// (nullopt when absent). Then the scheme the origin was served on, and the
+// redirect, both empty in a suite that serves none.
 struct SentRequest {
   std::string path;
   std::optional<std::string> ifNoneMatch;
+  std::string scheme{};
+  std::optional<ServedRedirect> redirect{};
 };
 
 // Maps the fetcher's FIXED reason codes (#803 FR-002) onto the corpus's
@@ -51,6 +62,7 @@ struct SentRequest {
 //                                 connection drop — never parseFailed; #590)
 //   - "network_error" /        -> fetchFailed
 //     "too_many_redirects" /
+//     "insecure_redirect" /
 //     "body_too_large" /
 //     "curl_init_failed"
 //
@@ -71,19 +83,26 @@ inline std::string cppErrorToClass(const std::string& reason) {
     return "timeout";
   }
   if (reason == "body_read_failed" || reason == "network_error" || reason == "too_many_redirects" ||
-      reason == "body_too_large" || reason == "curl_init_failed") {
+      reason == "insecure_redirect" || reason == "body_too_large" || reason == "curl_init_failed") {
     return "fetchFailed";
   }
   return "unknown";
 }
 
-// The `given` / `expected` fields this consumer reads (schema 1.3). A case
+// The `given` / `expected` fields this consumer reads (schema 1.4). A case
 // carrying any other field FAILS: a new expectation is never skipped
 // silently (#803 FR-003 — the reason 12 suites missed `requestUrlPrefix`).
-inline const std::vector<std::string> kKnownGivenFields = {"previousEtag", "sdkKey", "baseUrl"};
-inline const std::vector<std::string> kKnownExpectedFields = {
-    "requestHeaderIfNoneMatch", "outcome",    "resultingEtag", "hasConfig", "errorClass",
-    "requestUrlPrefix",         "requestPath"};
+inline const std::vector<std::string> kKnownGivenFields = {"previousEtag", "sdkKey", "baseUrl",
+                                                           "originScheme"};
+inline const std::vector<std::string> kKnownExpectedFields = {"requestHeaderIfNoneMatch",
+                                                              "outcome",
+                                                              "resultingEtag",
+                                                              "hasConfig",
+                                                              "errorClass",
+                                                              "requestUrlPrefix",
+                                                              "requestPath",
+                                                              "downgradeTargetRequests",
+                                                              "failureReason"};
 
 // Returns the first field of `block` this consumer does not read.
 inline std::optional<std::string> firstUnknownField(const json& block,
@@ -251,11 +270,50 @@ inline void assertOutcome(const json& wireCase, const confeature::internal::Fetc
   }
 }
 
+// The redirect side: the suite served the scheme and the redirect the case
+// describes, and the http target received exactly the allowed requests.
+inline void assertRedirect(const json& wireCase, const SentRequest& sent) {
+  const auto id = wireCase.at("id").get<std::string>();
+  const auto& expected = wireCase.at("expected");
+  const auto scheme = wireCase.at("given").value("originScheme", sent.scheme);
+  if (sent.scheme != scheme) {
+    FAIL(id << ": the origin was served on '" << sent.scheme << "', not on " << scheme);
+  }
+  if (!wireCase.at("server").contains("redirect") &&
+      !expected.contains("downgradeTargetRequests")) {
+    return;
+  }
+  const auto redirect = sent.redirect.value_or(ServedRedirect{});
+  if (!redirect.sent) {
+    FAIL(id << ": the origin never sent the redirect, so the case proves nothing");
+  }
+  const auto allowed = expected.value("downgradeTargetRequests", std::size_t{0});
+  if (redirect.downgradeTargetRequests != allowed) {
+    FAIL_CHECK(id << ": requests to the http downgrade target: expected " << allowed << ", got "
+                  << redirect.downgradeTargetRequests);
+  }
+}
+
+// The fixed reason a case pins, which carries neither the key nor a URL.
+inline void assertFailureReason(const json& wireCase, const std::string& sdkKey,
+                                const confeature::internal::FetchResult& result) {
+  const auto& expected = wireCase.at("expected");
+  if (!expected.contains("failureReason")) {
+    return;
+  }
+  const auto reason = result.error.value_or("");
+  CHECK(reason == expected["failureReason"].get<std::string>());
+  CHECK(reason.find(sdkKey) == std::string::npos);
+  CHECK(reason.find("://") == std::string::npos);
+}
+
 // Judges one fetch of a case — the request it sent and the result it
 // returned — by the corpus's expectations.
 inline void assertWireCase(const json& wireCase, const std::string& sdkKey, const SentRequest& sent,
                            const confeature::internal::FetchResult& result) {
   assertRequest(wireCase, sdkKey, sent);
+  assertRedirect(wireCase, sent);
+  assertFailureReason(wireCase, sdkKey, result);
   assertOutcome(wireCase, result);
 }
 

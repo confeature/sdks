@@ -86,6 +86,9 @@ if(CONFEATURE_ENABLE_TESTS)
     # the suite compares optionals whole rather than dereferencing them
     # unchecked (#839, bugprone-unchecked-optional-access).
     set(CATCH_CONFIG_ENABLE_OPTIONAL_STRINGMAKER ON CACHE BOOL "" FORCE)
+    # Catch2 breaks a failure message at this width; 80 would split a message
+    # that names a wire case over two lines of the log.
+    set(CATCH_CONFIG_CONSOLE_WIDTH 160 CACHE STRING "" FORCE)
     FetchContent_MakeAvailable(Catch2)
     FetchContent_MakeAvailable(configcat-cpp)
 endif()
@@ -169,6 +172,7 @@ if(CONFEATURE_ENABLE_TESTS)
             Catch2::Catch2WithMain
             CURL::libcurl
             OpenSSL::Crypto
+            OpenSSL::SSL
     )
     target_include_directories(confeature_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
