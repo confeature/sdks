@@ -363,7 +363,7 @@ export interface paths {
     put?: never;
     /**
      * Complete an OIDC SSO flow and issue a session cookie
-     * @description Confeature-original endpoint (same note as `ssoStart`: no ConfigCat counterpart exists). Consumes the KV state triple atomically (read + delete), exchanges the `code` at the provider's token endpoint, fetches the operator's email at the userinfo endpoint, upserts a single `users` row by email-match (preserving any existing `password_hash`), creates a session once any enrolled second factor is verified, and sets the `__Host-cfsession` cookie using the same machinery as `/v1/auth/login` and `/v1/auth/accept-invite`. All 400-class failures (missing / consumed / malformed state, missing email, malformed body) return one bytewise-identical body. All 502-class failures (token endpoint down, userinfo endpoint down) return one bytewise-identical body. No per-branch enumeration.
+     * @description Confeature-original endpoint (same note as `ssoStart`: no ConfigCat counterpart exists). Consumes the KV state triple atomically (read + delete), exchanges the `code` at the provider's token endpoint, fetches the operator's email at the userinfo endpoint, signs in the account that identity is linked to, or creates one. An identity attaches to an existing account of the same email only when the provider asserts `email_verified: true` and the account has neither a password nor another identity. An account created without that assertion has to verify its address first. It then creates a session once any enrolled second factor is verified, and sets the `__Host-cfsession` cookie using the same machinery as `/v1/auth/login` and `/v1/auth/accept-invite`. All 400-class failures (missing / consumed / malformed state, missing email, malformed body) return one bytewise-identical body. All 502-class failures (token endpoint down, userinfo endpoint down) return one bytewise-identical body. No per-branch enumeration.
      */
     post: operations["ssoCallback"];
     delete?: never;
@@ -629,7 +629,8 @@ export interface paths {
     /**
      * Create a management token (platform operator only)
      * @description Confeature extension, for the platform operator only: ConfigCat has no such token, and it is never offered to customers. A customer's server uses a Public API credential instead, limited by a permission group when the group allows the work (see `basicAuth`).
-     *     The caller must be a platform operator holding `token:write`, and every scope of the new token must be one the caller holds: a management token holds its own scopes, and a dashboard session holds every scope. Holding the requested scopes is necessary but not sufficient: a dashboard session acting outside the founder Organization, the one that runs the Confeature service itself, holds them all and is still refused (see the `403`).
+     *     Only a dashboard session can create one, and it can give it any scope. It must be the session of an admin of the founder Organization, the one that runs the Confeature service itself, acting in that Organization, whose second factor was verified in the last 5 minutes. A management token cannot create another one, whatever its scopes (see the `403`).
+     *     A token lives 7 days at most. Without `expires_at` it gets 7 days.
      */
     post: operations["createToken"];
     delete?: never;
@@ -2840,7 +2841,7 @@ export interface components {
     CreateTokenRequest: {
       name: string;
       scopes: components["schemas"]["ScopeSchema"][];
-      /** @description Unix epoch ms after which the token is no longer valid. */
+      /** @description Unix epoch ms after which the token is no longer valid, at most 7 days from now. Omitted, the token gets 7 days. */
       expires_at?: number;
     };
     TokenSummary: {
@@ -6356,7 +6357,7 @@ export interface operations {
         };
       };
       202: components["responses"]["TwoFactorPendingResponse"];
-      /** @description State missing / consumed / malformed / tampered, or started by another browser (no `__Host-cfsso`, or not the one its start set: login CSRF), or userinfo returned no `email`, or — for the `google` provider — the `email_verified` claim was absent or false, or malformed body — same generic body for ALL branches. No session is issued; the KV state entry IS consumed when present, to prevent replay. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description State missing / consumed / malformed / tampered, or started by another browser (no `__Host-cfsso`, or not the one its start set: login CSRF), or userinfo returned no `email`, or — for the `google` provider — the `email_verified` claim was absent or false, or — for any other provider — the `email` belongs to an account this identity may not attach to, or malformed body — same generic body for ALL branches. No session is issued; the KV state entry IS consumed when present, to prevent replay. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6761,7 +6762,7 @@ export interface operations {
           "application/json": components["schemas"]["AuthError"];
         };
       };
-      /** @description Forbidden. `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the invitation would join the founder Organization and the caller is not a platform operator, meaning a dashboard session of that Organization's admin, or a management token. No invitation is minted. ConfigCat's swagger lists no `403` on `invite-member`; Confeature adds it because the request is sound and only the caller lacks the right. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      /** @description Forbidden. `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the invitation would join the founder Organization and the caller is not a platform operator, meaning a dashboard session of that Organization's admin whose second factor was verified in the last 5 minutes, or a management token. No invitation is minted. ConfigCat's swagger lists no `403` on `invite-member`; Confeature adds it because the request is sound and only the caller lacks the right. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -6907,7 +6908,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description Forbidden. `forbidden`: the caller is not a platform operator, meaning a dashboard session of the founder Organization's admin, acting in that Organization, or a management token. Any other credential is refused, whatever its scopes. `insufficient_scope`: the management token lacks `token:read`. */
+      /** @description Forbidden. `forbidden`: the caller is not a platform operator, meaning a dashboard session of the founder Organization's admin, acting in that Organization, whose second factor was verified in the last 5 minutes, or a management token. Any other credential is refused, whatever its scopes. `insufficient_scope`: the management token lacks `token:read`. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -6941,7 +6942,7 @@ export interface operations {
           "application/json": components["schemas"]["CreatedToken"];
         };
       };
-      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body, or an `expires_at` in the past or more than 7 days ahead. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -6960,7 +6961,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description Forbidden. `forbidden`: the caller is not a platform operator, meaning a dashboard session of the founder Organization's admin, acting in that Organization, or a management token. Any other credential is refused, whatever its scopes. `insufficient_scope`: the management token lacks `token:write`, or the request names a scope the caller does not hold, where `*` holds every scope and `member:*` holds every `member:` scope. Nothing is minted. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      /** @description Forbidden. `forbidden`: the caller is not a dashboard session of the founder Organization's admin, acting in that Organization, whose second factor was verified in the last 5 minutes. Any other credential is refused, a management token included, whatever its scopes. `insufficient_scope`: the management token lacks `token:write`. Nothing is minted. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -7002,7 +7003,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description Forbidden. `forbidden`: the caller is not a platform operator, meaning a dashboard session of the founder Organization's admin, acting in that Organization, or a management token. Any other credential is refused, whatever its scopes. `insufficient_scope`: the management token lacks `token:write`. Nothing is revoked. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      /** @description Forbidden. `forbidden`: the caller is not a platform operator, meaning a dashboard session of the founder Organization's admin, acting in that Organization, whose second factor was verified in the last 5 minutes, or a management token. Any other credential is refused, whatever its scopes. `insufficient_scope`: the management token lacks `token:write`. Nothing is revoked. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -12171,7 +12172,7 @@ export interface operations {
           "application/json": components["schemas"]["AuthError"];
         };
       };
-      /** @description Forbidden. `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the caller acts in this Organization and is not its admin, removing themself included; or this is the founder Organization and the caller is not a platform operator, meaning a dashboard session of that Organization's admin, or a management token. Nothing is changed. ConfigCat's swagger lists no `403` on this operation; Confeature adds it so that a caller who can list this Organization's Members is told they lack the right, not that the Member does not exist. A caller outside the Organization gets the `404`. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      /** @description Forbidden. `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the caller acts in this Organization and is not its admin, removing themself included; or this is the founder Organization and the caller is not a platform operator, meaning a dashboard session of that Organization's admin whose second factor was verified in the last 5 minutes, or a management token. Nothing is changed. ConfigCat's swagger lists no `403` on this operation; Confeature adds it so that a caller who can list this Organization's Members is told they lack the right, not that the Member does not exist. A caller outside the Organization gets the `404`. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -12741,7 +12742,7 @@ export interface operations {
           "application/json": components["schemas"]["AuthError"];
         };
       };
-      /** @description Forbidden. `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the caller acts in the founder Organization and is not a platform operator, meaning a dashboard session of that Organization's admin, or a management token. Nothing is changed. ConfigCat's swagger lists no `403` on `delete-invitation`; Confeature adds it because only the caller lacks the right. A caller outside that Organization gets the `404`. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
+      /** @description Forbidden. `insufficient_scope`: the management token lacks `member:write`. `forbidden`: the caller acts in the founder Organization and is not a platform operator, meaning a dashboard session of that Organization's admin whose second factor was verified in the last 5 minutes, or a management token. Nothing is changed. ConfigCat's swagger lists no `403` on `delete-invitation`; Confeature adds it because only the caller lacks the right. A caller outside that Organization gets the `404`. Also `forbidden` (cross-origin request refused) when the request carries a Confeature cookie and comes from neither the dashboard's own origin nor an allowlisted one. */
       403: {
         headers: {
           [name: string]: unknown;
