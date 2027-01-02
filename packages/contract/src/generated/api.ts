@@ -630,7 +630,6 @@ export interface paths {
      * Create a management token (platform operator only)
      * @description Confeature extension, for the platform operator only: ConfigCat has no such token, and it is never offered to customers. A customer's server uses a Public API credential instead, limited by a permission group when the group allows the work (see `basicAuth`).
      *     Only a dashboard session can create one, and it can give it any scope. It must be the session of an admin of the founder Organization, the one that runs the Confeature service itself, acting in that Organization, whose second factor was verified in the last 5 minutes. A management token cannot create another one, whatever its scopes (see the `403`).
-     *     A token lives 7 days at most. Without `expires_at` it gets 7 days.
      */
     post: operations["createToken"];
     delete?: never;
@@ -2841,7 +2840,7 @@ export interface components {
     CreateTokenRequest: {
       name: string;
       scopes: components["schemas"]["ScopeSchema"][];
-      /** @description Unix epoch ms after which the token is no longer valid, at most 7 days from now. Omitted, the token gets 7 days. */
+      /** @description Unix epoch ms after which the token is no longer valid. */
       expires_at?: number;
     };
     TokenSummary: {
@@ -6942,7 +6941,7 @@ export interface operations {
           "application/json": components["schemas"]["CreatedToken"];
         };
       };
-      /** @description Invalid request body, or an `expires_at` in the past or more than 7 days ahead. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
+      /** @description Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON. */
       400: {
         headers: {
           [name: string]: unknown;

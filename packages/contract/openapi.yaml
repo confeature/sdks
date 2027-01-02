@@ -1750,8 +1750,6 @@ paths:
         that runs the Confeature service itself, acting in that Organization,
         whose second factor was verified in the last 5 minutes. A management
         token cannot create another one, whatever its scopes (see the `403`).
-
-        A token lives 7 days at most. Without `expires_at` it gets 7 days.
       tags: [Tokens]
       security:
         - bearerAuth: []
@@ -1771,7 +1769,7 @@ paths:
                 $ref: "#/components/schemas/CreatedToken"
         "400":
           description: >
-            Invalid request body, or an `expires_at` in the past or more than 7 days ahead. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
+            Invalid request body. Also `bad_request` when the request carries a Confeature cookie and its body is not JSON.
           content:
             application/json:
               schema:
@@ -9890,8 +9888,7 @@ components:
         connection each hold one that acts as the user who approved it, with
         every scope. A management token acts on the whole platform, with the
         scopes it was given (e.g., `product:write`, `config:publish`,
-        `tag:read`), for 7 days at most: where an operation names a scope, the
-        API requires it. It
+        `tag:read`): where an operation names a scope, the API requires it. It
         is a Confeature extension for the platform operator only, never offered
         to customers: a customer's server uses `basicAuth` instead. The tag
         operations take `tag:read` for the reads and `tag:write` for create,
@@ -11496,9 +11493,7 @@ components:
         expires_at:
           type: integer
           minimum: 1
-          description: >
-            Unix epoch ms after which the token is no longer valid, at most 7
-            days from now. Omitted, the token gets 7 days.
+          description: Unix epoch ms after which the token is no longer valid.
     TokenSummary:
       type: object
       required:
