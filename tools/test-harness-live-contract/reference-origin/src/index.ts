@@ -17,6 +17,8 @@
  *     AccessDenied;
  *   - a hit is a 200 with `Cache-Control`, plus `ETag` / `Last-Modified` when
  *     stored, and a 304 when `If-None-Match` equals the stored ETag verbatim;
+ *   - those 200, 304 and 403 answers carry the CORS headers a browser SDK needs
+ *     to read them from another origin;
  *   - anything else is a 404 `404 Not Found`, and an unexpected failure is the
  *     real Worker's `onError` 500 (not recordable: the transcript cannot make
  *     KV fail, so tests/reference-origin-transcript.test.ts holds it to the
@@ -57,6 +59,11 @@ const ACCESS_DENIED =
   '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>';
 const KV_MAX_KEY_BYTES = 512;
 const CACHE_CONTROL = "max-age=0, must-revalidate";
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Expose-Headers":
+    "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
+};
 
 /** Decode with `decoder`, or decode each `%XX` run that can be, leaving the rest. */
 function tryDecode(text: string, decoder: (s: string) => string): string {
@@ -95,17 +102,17 @@ async function serve(request: Request, env: Env, sdkKey: string): Promise<Respon
   if (new TextEncoder().encode(kvKey).byteLength > KV_MAX_KEY_BYTES) {
     return new Response(ACCESS_DENIED, {
       status: 403,
-      headers: { "Content-Type": "application/xml" },
+      headers: { ...CORS_HEADERS, "Content-Type": "application/xml" },
     });
   }
   const { value, metadata } = await env.CONFIG_KV.getWithMetadata<ConfigKvMetadata>(kvKey, "text");
   if (value === null) {
     return new Response(ACCESS_DENIED, {
       status: 403,
-      headers: { "Content-Type": "application/xml" },
+      headers: { ...CORS_HEADERS, "Content-Type": "application/xml" },
     });
   }
-  const headers: Record<string, string> = { "Cache-Control": CACHE_CONTROL };
+  const headers: Record<string, string> = { ...CORS_HEADERS, "Cache-Control": CACHE_CONTROL };
   if (metadata?.etag !== undefined) headers["ETag"] = metadata.etag;
   if (metadata?.lastModified !== undefined) headers["Last-Modified"] = metadata.lastModified;
   if (metadata?.etag !== undefined && request.headers.get("If-None-Match") === metadata.etag) {

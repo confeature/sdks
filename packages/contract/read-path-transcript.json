@@ -18,6 +18,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -41,6 +43,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -64,6 +68,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\""
@@ -91,6 +97,8 @@
       "response": {
         "status": 304,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "etag": "\"transcript-v1\"",
           "last-modified": "Mon, 05 Oct 2026 10:00:00 GMT"
@@ -118,6 +126,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -143,6 +153,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -169,6 +181,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -197,6 +211,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -216,6 +232,8 @@
       "response": {
         "status": 403,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "content-type": "application/xml"
         },
         "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"
@@ -239,6 +257,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -267,6 +287,8 @@
       "response": {
         "status": 304,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "etag": "\"transcript-v1\"",
           "last-modified": "Mon, 05 Oct 2026 10:00:00 GMT"
@@ -292,6 +314,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -318,6 +342,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -341,6 +367,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -362,6 +390,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -383,6 +413,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -404,6 +436,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -421,6 +455,8 @@
       "response": {
         "status": 403,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "content-type": "application/xml"
         },
         "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"
@@ -437,6 +473,8 @@
       "response": {
         "status": 403,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "content-type": "application/xml"
         },
         "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"
@@ -460,6 +498,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -561,6 +601,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -582,6 +624,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json"
         },
@@ -608,6 +652,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -636,6 +682,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -664,6 +712,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -689,6 +739,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "last-modified": "Mon, 05 Oct 2026 10:00:00 GMT"
@@ -715,6 +767,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "last-modified": "Mon, 05 Oct 2026 10:00:00 GMT"
@@ -735,6 +789,8 @@
       "response": {
         "status": 403,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "content-type": "application/xml"
         },
         "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"
@@ -760,6 +816,8 @@
       "response": {
         "status": 304,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "etag": "\"transcript-v1\"",
           "last-modified": "Mon, 05 Oct 2026 10:00:00 GMT"
@@ -778,6 +836,8 @@
       "response": {
         "status": 403,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "content-type": "application/xml"
         },
         "body": ""
@@ -817,6 +877,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -845,6 +907,8 @@
       "response": {
         "status": 304,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "etag": "\"transcript-v1\"",
           "last-modified": "Mon, 05 Oct 2026 10:00:00 GMT"
@@ -863,6 +927,8 @@
       "response": {
         "status": 403,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "content-type": "application/xml"
         },
         "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"
@@ -886,6 +952,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
@@ -912,6 +980,8 @@
       "response": {
         "status": 200,
         "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "Cf-Ray,Content-Range,Date,ETag,Last-Modified,Content-Encoding,Content-Length",
           "cache-control": "max-age=0, must-revalidate",
           "content-type": "application/json",
           "etag": "\"transcript-v1\"",
